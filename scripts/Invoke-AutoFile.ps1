@@ -53,10 +53,10 @@ function Test-AnyLike([string]$Name, $Patterns) {
     foreach ($p in $Patterns) { if ($Name -like $p) { return $true } }
     return $false
 }
-function Get-RelPath([string]$Base, [string]$Full) {
-    $b = $Base.TrimEnd('\', '/')
-    if ($Full.StartsWith($b, [StringComparison]::OrdinalIgnoreCase)) { return $Full.Substring($b.Length).TrimStart('\', '/') }
-    return $Full
+function Get-RelPath([string]$BaseDir, [string]$FullPath) {
+    $trimmed = $BaseDir.TrimEnd('\', '/')
+    if ($FullPath.StartsWith($trimmed, [StringComparison]::OrdinalIgnoreCase)) { return $FullPath.Substring($trimmed.Length).TrimStart('\', '/') }
+    return $FullPath
 }
 function Get-Files([string]$Path) {
     # 只列一個工作項目內的檔案（不會掃全碟）
@@ -65,10 +65,10 @@ function Get-Files([string]$Path) {
         Where-Object { -not (Test-AnyLike $_.Name $Cfg.ignoreFiles) })
 }
 function Get-Md5([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm MD5).Hash }
-function Test-SameFile($A, $B) {
-    if ($A.Length -ne $B.Length) { return $false }
-    if ($A.LastWriteTimeUtc -eq $B.LastWriteTimeUtc) { return $true }
-    return (Get-Md5 $A.FullName) -eq (Get-Md5 $B.FullName)
+function Test-SameFile($FileA, $FileB) {
+    if ($FileA.Length -ne $FileB.Length) { return $false }
+    if ($FileA.LastWriteTimeUtc -eq $FileB.LastWriteTimeUtc) { return $true }
+    return (Get-Md5 $FileA.FullName) -eq (Get-Md5 $FileB.FullName)
 }
 
 function Resolve-Root {
@@ -109,15 +109,15 @@ function Get-CmcSub([string]$Text) {
     return ''
 }
 
-function Expand-Target([string]$T, [string]$RootPath, [string]$NPath, [string]$CmcSub) {
+function Expand-Target([string]$Template, [string]$RootPath, [string]$NPath, [string]$CmcSub) {
     $cmc = Join-Path $RootPath $Cfg.cmcFolder
     if ($CmcSub) { $cmc = Join-Path $cmc $CmcSub }
-    $T = $T.Replace('{CMC}', $cmc).Replace('{Root}', $RootPath)
-    if ($T.Contains('{N}')) {
+    $Template = $Template.Replace('{CMC}', $cmc).Replace('{Root}', $RootPath)
+    if ($Template.Contains('{N}')) {
         if (-not $NPath) { return $null }
-        $T = $T.Replace('{N}', $NPath)
+        $Template = $Template.Replace('{N}', $NPath)
     }
-    return $T
+    return $Template
 }
 
 # 比對來源與目標：missing / synced / partial / newer / conflict
@@ -222,11 +222,11 @@ function Invoke-Report {
         $sub = ''; if ($cat.group -eq 'A') { $sub = Get-CmcSub ($i.Name + ' ' + (($files | Select-Object -First 50 | ForEach-Object { $_.Name }) -join ' ')) }
         $targets = @(); $states = @(); $notes = @()
         foreach ($t in $cat.targets) {
-            $base = Expand-Target $t $RootPath $NPath $sub
-            if (-not $base) { $notes += 'N: 未連線，第三份待校內補做'; continue }
-            $dst = Join-Path $base $i.Name
-            $targets += $dst
-            $states += (Get-SyncState $i.FullName $dst)
+            $tgtBase = Expand-Target $t $RootPath $NPath $sub
+            if (-not $tgtBase) { $notes += 'N: 未連線，第三份待校內補做'; continue }
+            $dstPath = Join-Path $tgtBase $i.Name
+            $targets += $dstPath
+            $states += (Get-SyncState $i.FullName $dstPath)
         }
         if ($cat.group -eq 'A' -and -not $sub) { $notes += 'CMC 文件無對應子資料夾，暫放 2627 根層' }
         if ($cat.note) { $notes += $cat.note }
@@ -267,21 +267,21 @@ function Invoke-Report {
     if (-not $NOk) { $mirrorNote = 'N: 未連線（不在校內？），本次略過雙向核對。' }
     else {
         foreach ($p in $Cfg.mirrorPairs) {
-            $L = Join-Path $RootPath $p.local; $R = Join-Path $NPath $p.n
-            if (-not (Test-Path -LiteralPath $L) -or -not (Test-Path -LiteralPath $R)) { $mirrorNote += "缺資料夾：$($p.local) 或 N:\$($p.n)。"; continue }
-            $lf = @{}; foreach ($f in (Get-Files $L)) { $lf[(Get-RelPath $L $f.FullName)] = $f }
-            $rf = @{}; foreach ($f in (Get-Files $R)) { $rf[(Get-RelPath $R $f.FullName)] = $f }
+            $MirrorL = Join-Path $RootPath $p.local; $MirrorR = Join-Path $NPath $p.n
+            if (-not (Test-Path -LiteralPath $MirrorL) -or -not (Test-Path -LiteralPath $MirrorR)) { $mirrorNote += "缺資料夾：$($p.local) 或 N:\$($p.n)。"; continue }
+            $lf = @{}; foreach ($f in (Get-Files $MirrorL)) { $lf[(Get-RelPath $MirrorL $f.FullName)] = $f }
+            $rf = @{}; foreach ($f in (Get-Files $MirrorR)) { $rf[(Get-RelPath $MirrorR $f.FullName)] = $f }
             foreach ($k in $lf.Keys) {
                 if (-not $rf.ContainsKey($k)) {
-                    Add-Row @{ 動作 = '互補複製'; 項目 = $k; 來源 = (Get-RelPath $RootPath $lf[$k].FullName); 類別 = 'N:互補'; 目標 = (Join-Path $R $k); 狀態 = '只在 OneDrive'; 說明 = '常設批准'; 批核 = 'Y' }
+                    Add-Row @{ 動作 = '互補複製'; 項目 = $k; 來源 = (Get-RelPath $RootPath $lf[$k].FullName); 類別 = 'N:互補'; 目標 = (Join-Path $MirrorR $k); 狀態 = '只在 OneDrive'; 說明 = '常設批准'; 批核 = 'Y' }
                 }
                 elseif (-not (Test-SameFile $lf[$k] $rf[$k])) {
-                    Add-Row @{ 動作 = '待人手處理'; 項目 = $k; 來源 = (Get-RelPath $RootPath $lf[$k].FullName); 類別 = 'N:互補'; 目標 = (Join-Path $R $k); 狀態 = '兩邊內容不同'; 說明 = '不覆蓋，請決定保留哪版'; 批核 = '' }
+                    Add-Row @{ 動作 = '待人手處理'; 項目 = $k; 來源 = (Get-RelPath $RootPath $lf[$k].FullName); 類別 = 'N:互補'; 目標 = (Join-Path $MirrorR $k); 狀態 = '兩邊內容不同'; 說明 = '不覆蓋，請決定保留哪版'; 批核 = '' }
                 }
             }
             foreach ($k in $rf.Keys) {
                 if (-not $lf.ContainsKey($k)) {
-                    Add-Row @{ 動作 = '互補複製'; 項目 = $k; 來源 = $rf[$k].FullName; 類別 = 'N:互補'; 目標 = (Get-RelPath $RootPath (Join-Path $L $k)); 狀態 = '只在 N:'; 說明 = '常設批准；如屬本組工作，問是否補入 CMC 文件'; 批核 = 'Y' }
+                    Add-Row @{ 動作 = '互補複製'; 項目 = $k; 來源 = $rf[$k].FullName; 類別 = 'N:互補'; 目標 = (Get-RelPath $RootPath (Join-Path $MirrorL $k)); 狀態 = '只在 N:'; 說明 = '常設批准；如屬本組工作，問是否補入 CMC 文件'; 批核 = 'Y' }
                 }
             }
         }
@@ -350,9 +350,9 @@ function Move-Safe([string]$Src, [string]$Dst) {
     Write-Change 'Move' $Src $Dst $(if ($Apply) { '完成' } else { '模擬' })
     return $true
 }
-function Resolve-Full([string]$RootPath, [string]$P) {
-    if ([IO.Path]::IsPathRooted($P)) { return $P }
-    return (Join-Path $RootPath $P)
+function Resolve-Full([string]$RootPath, [string]$PathText) {
+    if ([IO.Path]::IsPathRooted($PathText)) { return $PathText }
+    return (Join-Path $RootPath $PathText)
 }
 
 function Invoke-Execute {
@@ -363,7 +363,7 @@ function Invoke-Execute {
     if ($Approve -eq 'all' -or $Approve -eq '全部') { $ids = $rows | ForEach-Object { [int]$_.ID } }
     elseif ($Approve) { $ids = $Approve -split '[,，、\s]+' | Where-Object { $_ } | ForEach-Object { [int]$_ } }
     $archiveBase = Join-Path (Join-Path $RootPath $Cfg.archiveFolder) $Now.ToString('yyyyMMdd')
-    $done = Join-Path $RootPath $Cfg.doneFolder
+    $doneDir = Join-Path $RootPath $Cfg.doneFolder
     $skipped = 0
 
     # 先封存（例如工作項目內的重複舊版），再同步歸檔
@@ -371,27 +371,27 @@ function Invoke-Execute {
     foreach ($r in $ordered) {
         $approved = ($ids -contains [int]$r.ID) -or ($r.批核 -match '^(Y|y|是|✓|OK)$')
         if (-not $approved) { continue }
-        $src = Resolve-Full $RootPath $r.來源
-        if (-not (Test-Path -LiteralPath $src)) { Write-Change $r.動作 $src '' '來源不存在-略過'; continue }
+        $srcPath = Resolve-Full $RootPath $r.來源
+        if (-not (Test-Path -LiteralPath $srcPath)) { Write-Change $r.動作 $srcPath '' '來源不存在-略過'; continue }
         switch -Regex ($r.動作) {
             '^(同步歸檔|只同步|歸檔)$' {
                 $allOk = $true
                 if ($r.動作 -ne '歸檔') {
                     foreach ($t in ($r.目標 -split '\s*\|\s*' | Where-Object { $_ })) {
-                        if (-not (Copy-Merge $src (Resolve-Full $RootPath $t))) { $allOk = $false }
+                        if (-not (Copy-Merge $srcPath (Resolve-Full $RootPath $t))) { $allOk = $false }
                     }
                 }
                 if ($r.動作 -ne '只同步') {
-                    if ($allOk) { [void](Move-Safe $src (Join-Path $done (Split-Path -Leaf $src))) }
-                    else { Write-Change 'Move' $src $done '有衝突-暫不歸檔' }
+                    if ($allOk) { [void](Move-Safe $srcPath (Join-Path $doneDir (Split-Path -Leaf $srcPath))) }
+                    else { Write-Change 'Move' $srcPath $doneDir '有衝突-暫不歸檔' }
                 }
             }
             '^封存$' {
-                $rel = Get-RelPath (Join-Path $RootPath $Cfg.workspace) $src
-                [void](Move-Safe $src (Join-Path $archiveBase $rel))
+                $rel = Get-RelPath (Join-Path $RootPath $Cfg.workspace) $srcPath
+                [void](Move-Safe $srcPath (Join-Path $archiveBase $rel))
             }
-            '^互補複製$' { [void](Copy-Merge $src (Resolve-Full $RootPath $r.目標)) }
-            default { Write-Change $r.動作 $src '' '須人手處理-略過'; $skipped++ }
+            '^互補複製$' { [void](Copy-Merge $srcPath (Resolve-Full $RootPath $r.目標)) }
+            default { Write-Change $r.動作 $srcPath '' '須人手處理-略過'; $skipped++ }
         }
     }
     $logDir = Split-Path -Parent $Plan
@@ -400,8 +400,8 @@ function Invoke-Execute {
     $c = @($script:Log | Where-Object { $_.操作 -eq 'Copy' -and $_.結果 -in '完成', '模擬' }).Count
     $m = @($script:Log | Where-Object { $_.操作 -eq 'Move' -and $_.結果 -in '完成', '模擬' }).Count
     $x = @($script:Log | Where-Object { $_.結果 -like '衝突*' -or $_.結果 -like '*略過*' }).Count
-    $mode = if ($Apply) { '已執行' } else { '模擬（未改動檔案，加 -Apply 才執行）' }
-    Write-Host "$mode：複製 $c 個檔案、移動 $m 項、尚待處理 $x 項。變更清單：$logPath"
+    $modeText = if ($Apply) { '已執行' } else { '模擬（未改動檔案，加 -Apply 才執行）' }
+    Write-Host "$modeText：複製 $c 個檔案、移動 $m 項、尚待處理 $x 項。變更清單：$logPath"
     return $logPath
 }
 

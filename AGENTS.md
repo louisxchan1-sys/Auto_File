@@ -8,6 +8,7 @@
 - 絕不刪除、不覆蓋、不改名原檔；封存＝移入 `00_工作區\_封存\<日期>\`。
 - 不要對 G: 碟做遞迴掃描；路徑以 `config/routing.json` 的 `rootCandidates` 為準。
 - 無法判斷 → 「待用戶指派」，不要猜。
+- 改 PowerShell 時：變數名稱不分大小寫，不可用只差大小寫的名稱（如 `$R` 與 `$r`）。
 - 改規則只改 `config/routing.json`，並跑 `python tests/test_rules.py`（如有 Python）及 `tests/Run-Tests.ps1`。
 
 ## 指令（PowerShell，於倉根目錄）
