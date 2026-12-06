@@ -48,7 +48,7 @@ MkFile "$NDir\家教會\26-27\onlyN.docx" 'N'
 MkFile "$HkDir\家教會\26-27\diff.docx" 'local-diff'
 MkFile "$NDir\家教會\26-27\diff.docx" 'n-diff-longer'
 New-Item -ItemType Directory -Force -Path "$NDir\校友會\2026-2027", "$NDir\姊妹學校\26-27" | Out-Null
-foreach ($sub in '01_旅遊與款待, '02_中文', '07_PTH') { New-Item -ItemType Directory -Force -Path (Join-Path $BmkcRoot $sub) | Out-Null }
+foreach ($sub in '01_旅遊與款待', '02_中文', '07_PTH') { New-Item -ItemType Directory -Force -Path (Join-Path $BmkcRoot $sub) | Out-Null }
 Write-Host "模擬資料：$Base"
 
 # ---------- 1. 報告 ----------
