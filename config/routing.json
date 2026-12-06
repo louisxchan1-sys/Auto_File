@@ -1,5 +1,5 @@
 {
-  "version": "3.0",
+  "version": "3.1",
   "_說明": "平台中立規則檔：Claude 與 Antigravity 共用。改規則只改此檔，腳本不用改。",
   "rootCandidates": [
     "C:\\Users\\CMC21\\OneDrive - bmkc.edu.hk\\桌面\\BMKC",
@@ -9,7 +9,8 @@
   "nRoot": "N:\\學校\\家校合作與對外聯繫",
   "workspace": "00_工作區",
   "doneFolder": "00_工作區\\900_已完成\\2627",
-  "archiveFolder": "00_工作區\\_封存",
+  "staleFolder": "00_工作區\\900_已完成\\過時檔案",
+  "maxDepth": 3,
   "cmcFolder": "03_行政\\家校合作與對外聯繫\\CMC 文件\\2627",
   "exclude": [
     "000_批改",
@@ -60,7 +61,7 @@
     "cutoffDate": "2026-09-01"
   },
   "archiveRules": {
-    "_說明": "封存＝移入 archiveFolder\\<日期>\\<原相對路徑>，絕不刪除；全部須批核。",
+    "_說明": "過時檔案＝移入 staleFolder\\<日期>\\<原相對路徑>（在 900_已完成 內，不設封存區），絕不刪除；全部須批核。",
     "oldYear": true,
     "staleDays": 365,
     "duplicateVersions": true,

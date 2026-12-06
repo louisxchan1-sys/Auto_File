@@ -5,7 +5,8 @@
 ## 必守
 - 繁體中文（香港書面語），點列，文末附「## 80/20」。
 - 三階段：報告 → 等 Louis 批核 → 執行。**未批核不得加 `-Apply`。**
-- 絕不刪除、不覆蓋、不改名原檔；封存＝移入 `00_工作區\_封存\<日期>\`。
+- 絕不刪除、不覆蓋、不改名原檔。不設封存區：已歸檔原件移入 `00_工作區\900_已完成\2627\`；過時檔案移入 `00_工作區\900_已完成\過時檔案\<日期>\`。
+- `900_已完成` 內的檔案已處理完畢，不再掃描或處理。
 - 不要對 G: 碟做遞迴掃描；路徑以 `config/routing.json` 的 `rootCandidates` 為準。
 - 無法判斷 → 「待用戶指派」，不要猜。
 - 改 PowerShell 時：變數名稱不分大小寫，不可用只差大小寫的名稱（如 `$R` 與 `$r`）。
@@ -26,9 +27,17 @@ powershell -ExecutionPolicy Bypass -File scripts\Invoke-AutoFile.ps1 -Mode Learn
 powershell -ExecutionPolicy Bypass -File scripts\Invoke-AutoFile.ps1 -Mode Undo -ChangeLog reports\<時間>\changes_<時間>.csv -Apply
 ```
 
+## AI 判斷（腳本只作輔助）
+腳本的分類只是初稿。每次出報告後，代理必須逐項覆核「中／低信心」及「待用戶指派」項目：
+1. **看名稱**：資料夾名、上層資料夾名、內部檔名（例如上層是 THS、子資料夾叫「中五 小測」→ THS 小測）。
+2. **看內容**：名稱不清楚時，打開文件讀內文（docx／pptx／xlsx／pdf 首頁），判斷屬哪個組別、哪類文件、哪個學年。
+3. **逐層拆開**：一個資料夾內的子資料夾屬不同去向時，逐個判斷（腳本已拆到第 3 層；更深或腳本判斷不到的由代理補判）。
+4. **寫入建議**：把判斷結果寫進 plan.csv——「改類別」或「改目標」填建議位置，「AI意見」欄用一句日常說話寫理由（例如「內文是校友會會員大會議程」）；不確定就留空並在 AI意見 寫「需要你決定：…」。不可自行填「批核」。寫完跑 `-Mode Review -Plan <plan.csv>`，重新產生 review.html 讓 Louis 看到你的意見。
+5. 交給 Louis 時說明哪些是你改過腳本建議的。
+
 ## 審查（Louis 用對話批核時）
 - 報告只逐項列「中／低信心」，高信心只報項數；提醒可開 `review.html`。
-- 把 Louis 的話轉成 plan.csv 欄位：批核 Y／N、改類別（類別 ID 或「封存」）、改目標（資料夾）、記住（Y 或關鍵詞），另存 `plan_reviewed.csv`（UTF-8），再 Execute。
+- 把 Louis 的話轉成 plan.csv 欄位：批核 Y／N、改類別（類別 ID 或「過時」）、改目標（資料夾）、記住（Y 或關鍵詞），另存 `plan_reviewed.csv`（UTF-8），再 Execute。
 
 ## 學習與自動優化（Louis 2026-12-06 授權：自動 commit 並合併 main）
 每次 Learn 後，讀 `learn_*.md`、`config/learning-log.csv`、`docs/偏好與習慣.md`，然後：

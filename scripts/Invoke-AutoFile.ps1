@@ -1,18 +1,19 @@
 ﻿<#
 .SYNOPSIS
-  BMKC 00_工作區 自動歸檔／封存工具（Claude 與 Antigravity 共用）
+  BMKC 00_工作區 自動歸檔工具（Claude 與 Antigravity 共用）
 
 .DESCRIPTION
   三階段：報告 → 批核 → 執行。
     -Mode Report  （預設）唯讀掃描，輸出 plan.csv ＋ report.md，不改動任何檔案。
     -Mode Execute 讀 plan.csv，只處理已批核項目；未加 -Apply 時只模擬（dry-run）。
     -Mode Undo    依變更紀錄把「移動」還原；未加 -Apply 時只模擬。
+    -Mode Review  AI 代理改過 plan.csv（改類別／改目標／AI意見）後，重新產生 review.html。
     -Mode Learn   讀已審查的 plan.csv，把「記住」列寫入 overrides.json 及學習紀錄；
                   未加 -Apply 時只預覽；加 -Commit 會 git commit 並推送 main。
   審查：plan.csv 可在 Excel 編輯（另存「CSV UTF-8」），或開同一資料夾的 review.html。
-    批核＝Y／N；改類別＝類別 ID 或「封存」；改目標＝目的資料夾（不含項目名，多個以 | 分隔）；
+    批核＝Y／N；改類別＝類別 ID 或「過時」；改目標＝目的資料夾（不含項目名，多個以 | 分隔）；
     記住＝Y（記住此項目名）或關鍵詞（名稱含此詞者同樣處理）。
-  鐵律：只複製與移動，絕不刪除；目標已有同名而內容不同者不覆蓋，列「衝突」。
+  鐵律：只複製與移動，絕不刪除；歸檔及過時檔案都移入 900_已完成（不設封存區）；目標已有同名而內容不同者不覆蓋，列「衝突」。
 
 .EXAMPLE
   .\Invoke-AutoFile.ps1                                   # 出報告
@@ -24,7 +25,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('Report', 'Execute', 'Undo', 'Learn')]
+    [ValidateSet('Report', 'Review', 'Execute', 'Undo', 'Learn')]
     [string]$Mode = 'Report',
     [string]$Root,
     [string]$NRoot,
@@ -55,7 +56,7 @@ if (Test-Path -LiteralPath $Overrides) {
     $ovObj = Get-Content -LiteralPath $Overrides -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($ovObj.rules) { $OvRules = @($ovObj.rules) }
 }
-$PlanCols = 'ID', '信心', '動作', '項目', '來源', '類別', '目標', '狀態', '說明', '批核', '改類別', '改目標', '記住'
+$PlanCols = 'ID', '信心', '動作', '項目', '來源', '類別', '目標', '狀態', '說明', 'AI意見', '批核', '改類別', '改目標', '記住'
 
 $CsvEnc = 'UTF8'
 if ($PSVersionTable.PSVersion.Major -ge 6) { $CsvEnc = 'utf8BOM' }
@@ -105,12 +106,13 @@ function Get-YearScope([string]$Name, [datetime]$LastWrite) {
     return 'old'
 }
 
-function Find-Category([string]$Text) {
+# $Ctx＝上層資料夾名稱（只用作 context，例如上層是 THS）；關鍵詞只看 $Text 本身
+function Find-Category([string]$Text, [string]$Ctx = '') {
     $hits = @()
     $bHit = $null
     $bCtx = $false
     foreach ($c in $Cfg.categories) {
-        if ($c.context -and -not (Test-AnyContains $Text $c.context)) { continue }
+        if ($c.context -and -not (Test-AnyContains "$Ctx $Text" $c.context)) { continue }
         if ($c.group -eq 'B') { $bCtx = $true }
         if (-not (Test-AnyContains $Text $c.keywords)) { continue }
         if ($c.group -eq 'B') { if (-not $bHit) { $bHit = $c } }
@@ -118,7 +120,7 @@ function Find-Category([string]$Text) {
     }
     if ($bHit) { $hits += $bHit }
     elseif ($bCtx) { $hits += [pscustomobject]@{ id = 'B-THS（未分子類）' } }
-    if ($hits.Count -eq 1 -and $hits[0].id -eq 'B-THS（未分子類）') { return @{ Cat = $null; Ambiguous = $false; Ids = 'THS 但未能判斷子類' } }
+    if ($hits.Count -eq 1 -and $hits[0].id -eq 'B-THS（未分子類）') { return @{ Cat = $null; Ambiguous = $false; Ids = '看得出屬 THS，但看不出是哪一類（筆記、工作紙、測考…）' } }
     if ($hits.Count -eq 1) { return @{ Cat = $hits[0]; Ambiguous = $false } }
     if ($hits.Count -gt 1) { return @{ Cat = $null; Ambiguous = $true; Ids = ($hits | ForEach-Object { $_.id }) -join '／' } }
     return @{ Cat = $null; Ambiguous = $false }
@@ -198,7 +200,7 @@ function Read-Plan([string]$Path) {
         throw "plan.csv 欄名讀不到（多半是 Excel 另存時改了編碼）。請在 Excel「另存新檔」選「CSV UTF-8（逗號分隔）」再試：$Path"
     }
     foreach ($r in $rows) {
-        foreach ($k in '信心', '改類別', '改目標', '記住') {
+        foreach ($k in '信心', 'AI意見', '改類別', '改目標', '記住') {
             if (-not ($r.PSObject.Properties.Name -contains $k)) { $r | Add-Member -NotePropertyName $k -NotePropertyValue '' }
         }
     }
@@ -207,6 +209,68 @@ function Read-Plan([string]$Path) {
 function Test-Yes([string]$V) { return ($V -match '^\s*(Y|y|是|✓|OK|ok)\s*$') }
 function Test-No([string]$V) { return ($V -match '^\s*(N|n|否|✗|X|x|NO|no)\s*$') }
 
+# 讀取文件內文（docx／pptx／xlsx 解壓 XML；txt／md／csv 直接讀），只取前段文字作分類輔助
+$script:ZipReady = $false
+function Get-TextSnippet($Files, [int]$MaxFiles = 5, [int]$MaxChars = 3000) {
+    $sb = New-Object System.Text.StringBuilder
+    $n = 0
+    foreach ($f in $Files) {
+        if ($n -ge $MaxFiles) { break }
+        if ($f.Length -gt 20MB) { continue }
+        $ext = $f.Extension.ToLowerInvariant()
+        try {
+            if ($ext -in '.txt', '.md', '.csv') {
+                $t = [IO.File]::ReadAllText($f.FullName)
+                [void]$sb.Append(' ').Append($t.Substring(0, [Math]::Min($t.Length, $MaxChars))); $n++
+            }
+            elseif ($ext -in '.docx', '.pptx', '.xlsx') {
+                if (-not $script:ZipReady) { Add-Type -AssemblyName System.IO.Compression; Add-Type -AssemblyName System.IO.Compression.FileSystem; $script:ZipReady = $true }
+                $zip = [IO.Compression.ZipFile]::OpenRead($f.FullName)
+                try {
+                    $parts = @($zip.Entries | Where-Object { $_.FullName -match '^(word/document|ppt/slides/slide\d+|xl/sharedStrings)\.xml$' } | Select-Object -First 5)
+                    foreach ($e in $parts) {
+                        $rd = New-Object IO.StreamReader($e.Open())
+                        $x = $rd.ReadToEnd(); $rd.Close()
+                        $t = [regex]::Replace($x, '<[^>]+>', ' ')
+                        [void]$sb.Append(' ').Append($t.Substring(0, [Math]::Min($t.Length, $MaxChars)))
+                    }
+                    $n++
+                }
+                finally { $zip.Dispose() }
+            }
+        }
+        catch { }
+    }
+    return $sb.ToString()
+}
+
+# 審查頁：把資料嵌入 review-template.html
+function Write-ReviewHtml($PlanRows, [string]$Dir) {
+    $tpl = Join-Path $ScriptDir 'review-template.html'
+    if (-not (Test-Path -LiteralPath $tpl)) { return $null }
+    $data = [ordered]@{
+        generated  = $Now.ToString('yyyy-MM-dd HH:mm')
+        stamp      = $Stamp
+        planDir    = (Resolve-Path -LiteralPath $Dir).Path
+        cols       = $PlanCols
+        categories = @($Cfg.categories | ForEach-Object { [ordered]@{ id = $_.id; group = $_.group } })
+        rows       = @($PlanRows | Select-Object $PlanCols)
+    }
+    $json = (ConvertTo-Json -InputObject $data -Depth 5 -Compress).Replace('</', '<\/')
+    $html = [IO.File]::ReadAllText($tpl, [Text.Encoding]::UTF8).Replace('/*__DATA__*/null', $json)
+    $out = Join-Path $Dir 'review.html'
+    [IO.File]::WriteAllText($out, $html, (New-Object System.Text.UTF8Encoding($false)))
+    return $out
+}
+
+# AI 代理改過 plan.csv（改類別／改目標／AI意見）後，重新產生 review.html
+function Invoke-Review {
+    if (-not $Plan) { throw '請以 -Plan 指定 plan.csv' }
+    $out = Write-ReviewHtml @(Read-Plan $Plan) (Split-Path -Parent $Plan)
+    Write-Host "審查頁：$out"
+    return $out
+}
+
 # ---------------- 階段 1：報告 ----------------
 function Invoke-Report {
     $RootPath = Resolve-Root
@@ -214,7 +278,6 @@ function Invoke-Report {
     $NOk = $NPath -and (Test-Path -LiteralPath $NPath)
     if (-not $NOk) { $NPath = $null }
     $Ws = Join-Path $RootPath $Cfg.workspace
-    $Done = Join-Path $RootPath $Cfg.doneFolder
     if (-not $OutDir) { $script:OutDir = Join-Path $ScriptDir "..\reports\$Stamp" }
     New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
 
@@ -222,7 +285,7 @@ function Invoke-Report {
     # 信心：高＝可一句批核；中＝建議看一眼；低＝必須人手決定
     function Add-Row($h) {
         $script:id++; $h['ID'] = $script:id
-        foreach ($k in '改類別', '改目標', '記住') { if (-not $h.ContainsKey($k)) { $h[$k] = '' } }
+        foreach ($k in 'AI意見', '改類別', '改目標', '記住') { if (-not $h.ContainsKey($k)) { $h[$k] = '' } }
         if (-not $h.ContainsKey('信心')) {
             $h['信心'] = '中'
             if ($h['動作'] -like '待*') { $h['信心'] = '低' }
@@ -232,51 +295,45 @@ function Invoke-Report {
     }
     $script:id = 0
     $script:OvHits = @{}
-    $ignored = 0
 
-    $items = @()
-    foreach ($c in @(Get-ChildItem -LiteralPath $Ws -Force | Where-Object { $Cfg.exclude -notcontains $_.Name })) {
-        $items += @{ Item = $c; Source = 'ws'; Scope = '' }
-    }
-    if (Test-Path -LiteralPath $Done) {
-        foreach ($c in @(Get-ChildItem -LiteralPath $Done -Force)) { $items += @{ Item = $c; Source = 'done' } }
-    }
+    $script:Ignored = 0
+    $maxDepth = 3; if ($Cfg.maxDepth) { $maxDepth = [int]$Cfg.maxDepth }
 
-    foreach ($it in $items) {
-        $i = $it.Item
+    # 逐項判斷；資料夾本身判斷不到時，逐層判斷其子資料夾／檔案（例如 THS 內各資料夾分去不同位置）
+    function Invoke-Item($i, [string]$Source, [string]$Ctx, [int]$Depth) {
         if (-not $i.PSIsContainer -and (Test-AnyLike $i.Name $Cfg.ignoreFiles)) {
-            if ($it.Source -eq 'ws' -and (Test-AnyLike $i.Name $Cfg.archiveRules.junkFiles)) {
-                Add-Row @{ 動作 = '封存'; 項目 = $i.Name; 來源 = (Get-RelPath $RootPath $i.FullName); 類別 = '暫存檔'; 目標 = ''; 狀態 = '暫存／系統檔'; 說明 = '移入封存區，不刪除'; 批核 = '' }
+            if ($Depth -eq 0 -and (Test-AnyLike $i.Name $Cfg.archiveRules.junkFiles)) {
+                Add-Row @{ 動作 = '過時'; 項目 = $i.Name; 來源 = (Get-RelPath $RootPath $i.FullName); 類別 = '暫存檔'; 目標 = ''; 狀態 = '暫存／系統檔'; 說明 = '移入 900_已完成\過時檔案，不刪除'; 批核 = '' }
             }
-            continue
+            return ''
         }
         $files = Get-Files $i.FullName
         # 以內部檔案最新修改日期為準（資料夾本身的日期會因搬動而變）
         $last = [datetime]::MinValue
         foreach ($f in $files) { if ($f.LastWriteTime -gt $last) { $last = $f.LastWriteTime } }
         if ($last -eq [datetime]::MinValue) { $last = $i.LastWriteTime }
-        $scope = Get-YearScope $i.Name $last
-        $it.Scope = $scope
+        $scope = Get-YearScope "$Ctx $($i.Name)" $last
         $rel = Get-RelPath $RootPath $i.FullName
+        $label = $i.Name; if ($Depth -gt 0) { $label = Get-RelPath (Join-Path $RootPath $Cfg.workspace) $i.FullName }
         $ov = Find-Override $i.Name
         if ($ov) {
             $ovKey = "$($ov.type):$($ov.match)"; $script:OvHits[$ovKey] = 1 + [int]$script:OvHits[$ovKey]
-            if ($ov.action -eq 'ignore') { $ignored++; continue }
-            if ($ov.action -eq '封存' -and $it.Source -eq 'ws') {
-                Add-Row @{ 動作 = '封存'; 項目 = $i.Name; 來源 = $rel; 類別 = '已學習：封存'; 目標 = ''; 狀態 = '依你過往決定'; 說明 = "學習規則「$($ov.match)」"; 批核 = ''; 信心 = '高' }
-                continue
+            if ($ov.action -eq 'ignore') { $script:Ignored++; return $scope }
+            if ($ov.action -in @('過時', '封存')) {
+                Add-Row @{ 動作 = '過時'; 項目 = $label; 來源 = $rel; 類別 = '已學習：過時'; 目標 = ''; 狀態 = '依你過往決定'; 說明 = "學習規則「$($ov.match)」"; 批核 = ''; 信心 = '高' }
+                return $scope
             }
         }
 
         if ($scope -eq 'old') {
-            if ($it.Source -eq 'ws' -and $Cfg.archiveRules.oldYear) {
-                $conf = '中'; if (Test-AnyContains $i.Name $Cfg.scope.old) { $conf = '高' }
-                Add-Row @{ 動作 = '封存'; 項目 = $i.Name; 來源 = $rel; 類別 = '舊年度'; 目標 = ''; 狀態 = '2526 或更早'; 說明 = "最後修改 $($last.ToString('yyyy-MM-dd'))"; 批核 = ''; 信心 = $conf }
+            if ($Cfg.archiveRules.oldYear) {
+                $conf = '中'; if (Test-AnyContains "$Ctx $($i.Name)" $Cfg.scope.old) { $conf = '高' }
+                Add-Row @{ 動作 = '過時'; 項目 = $label; 來源 = $rel; 類別 = '舊年度'; 目標 = ''; 狀態 = '2526 或更早'; 說明 = "最後修改 $($last.ToString('yyyy-MM-dd'))"; 批核 = ''; 信心 = $conf }
             }
-            continue
+            return $scope
         }
 
-        # 分類：先看學習規則，再看項目名，再看內部檔名
+        # 分類：學習規則 → 名稱 → 逐層子項目 → 內部檔名 → 文件內容
         $how = '名稱'
         $r = @{ Cat = $null; Ambiguous = $false }
         if ($ov -and $ov.category) {
@@ -286,31 +343,53 @@ function Invoke-Report {
         elseif ($ov -and $ov.targets) {
             $r = @{ Cat = [pscustomobject]@{ id = '自訂'; group = 'X'; targets = @($ov.targets) }; Ambiguous = $false }; $how = '學習'
         }
-        if (-not $r.Cat) { $r = Find-Category $i.Name; $how = '名稱' }
+        if (-not $r.Cat) { $r = Find-Category $i.Name $Ctx; $how = '名稱' }
+
+        if (-not $r.Cat -and $i.PSIsContainer -and $Depth -lt $maxDepth) {
+            $kids = @(Get-ChildItem -LiteralPath $i.FullName -Force | Where-Object { $Cfg.exclude -notcontains $_.Name -and -not (-not $_.PSIsContainer -and (Test-AnyLike $_.Name $Cfg.ignoreFiles)) })
+            # 只在有子資料夾時才拆開；只有檔案的資料夾視為一個整體
+            if (@($kids | Where-Object { $_.PSIsContainer }).Count -gt 0) {
+                $mark = $rows.Count; $markId = $script:id
+                foreach ($k in $kids) { [void](Invoke-Item $k $Source "$Ctx $($i.Name)" ($Depth + 1)) }
+                $added = @($rows | Select-Object -Skip $mark)
+                if (@($added | Where-Object { $_.動作 -notlike '待用戶指派*' }).Count -gt 0) { return $scope }
+                # 子項目全部判斷不到 → 撤回，改為整個資料夾一項
+                if ($rows.Count -gt $mark) { $rows.RemoveRange($mark, $rows.Count - $mark) }
+                $script:id = $markId
+            }
+        }
         if (-not $r.Cat -and -not $r.Ambiguous -and $i.PSIsContainer) {
-            $r = Find-Category ($i.Name + ' ' + (($files | Select-Object -First 200 | ForEach-Object { $_.Name }) -join ' '))
-            $how = '內部檔名推斷，請核對'
+            $r = Find-Category ($i.Name + ' ' + (($files | Select-Object -First 200 | ForEach-Object { $_.Name }) -join ' ')) $Ctx
+            $how = '按資料夾內的檔名推斷，請核對'
+        }
+        if (-not $r.Cat -and -not $r.Ambiguous) {
+            $snip = Get-TextSnippet $files
+            if ($snip) {
+                $r2 = Find-Category "$($i.Name) $snip" $Ctx
+                if ($r2.Cat) { $r = $r2; $how = '按文件內文推斷，請核對' }
+            }
         }
         if (-not $r.Cat) {
-            $why = '無對應規則'; if ($r.Ambiguous) { $why = "同時符合 $($r.Ids)" } elseif ($r.Ids) { $why = $r.Ids }
+            $why = '名稱看不出屬於哪一類'; if ($r.Ambiguous) { $why = "同時像「$($r.Ids)」，請你揀一個" } elseif ($r.Ids) { $why = $r.Ids }
             $act = '待用戶指派'
-            if ($it.Source -eq 'ws' -and ($Now - $last).TotalDays -gt $Cfg.archiveRules.staleDays) { $act = '待用戶指派（可考慮封存）' }
-            Add-Row @{ 動作 = $act; 項目 = $i.Name; 來源 = $rel; 類別 = ''; 目標 = ''; 狀態 = '待用戶指派'; 說明 = $why; 批核 = '' }
-            continue
+            if (($Now - $last).TotalDays -gt $Cfg.archiveRules.staleDays) { $act = '待用戶指派（可考慮移走）' }
+            Add-Row @{ 動作 = $act; 項目 = $label; 來源 = $rel; 類別 = ''; 目標 = ''; 狀態 = '待用戶指派'; 說明 = $why; 批核 = '' }
+            return $scope
         }
         $cat = $r.Cat
         $sub = ''; if ($cat.group -eq 'A') { $sub = Get-CmcSub ($i.Name + ' ' + (($files | Select-Object -First 50 | ForEach-Object { $_.Name }) -join ' ')) }
         $targets = @(); $states = @(); $notes = @()
         foreach ($t in $cat.targets) {
             $tgtBase = Expand-Target $t $RootPath $NPath $sub
-            if (-not $tgtBase) { $notes += 'N: 未連線，第三份待校內補做'; continue }
+            if (-not $tgtBase) { $notes += 'N: 未連線（不在校？），第三份待回校補做'; continue }
             $dstPath = Join-Path $tgtBase $i.Name
             $targets += $dstPath
             $states += (Get-SyncState $i.FullName $dstPath)
         }
-        if ($cat.group -eq 'A' -and -not $sub) { $notes += 'CMC 文件無對應子資料夾，暫放 2627 根層' }
+        if ($cat.group -eq 'A' -and -not $sub) { $notes += 'CMC 文件內沒有合適的子資料夾，暫放 2627 第一層' }
         if ($cat.note) { $notes += $cat.note }
-        if ($how -eq '學習') { $notes += "學習規則「$($ov.match)」" }
+        if ($Depth -gt 0) { $notes += "按所在資料夾「$((Split-Path -Leaf (Split-Path -Parent $i.FullName)))」及本身名稱判斷" }
+        if ($how -eq '學習') { $notes += "依你之前教過的規則「$($ov.match)」" }
         elseif ($how -ne '名稱') { $notes += $how }
 
         $syncedN = @($states | Where-Object { $_ -eq 'synced' }).Count
@@ -320,20 +399,27 @@ function Invoke-Report {
         elseif ($cat.group -eq 'A' -and ($syncedN -gt 0 -or $states -contains 'partial')) { $st = '只同步了一處' }
         else { $st = '未同步' }
 
-        $keep = (Test-AnyContains $i.Name $Cfg.keepInPlacePatterns) -or $cat.keepInPlace
-        if ($it.Source -eq 'done') { $act = '只同步'; if ($st -eq '已同步') { $act = '無需處理' } }
-        elseif ($keep) { $act = '只同步'; $notes += '全年／持續更新，不歸檔' }
+        $keep = (Test-AnyContains "$Ctx $($i.Name)" $Cfg.keepInPlacePatterns) -or $cat.keepInPlace
+        if ($keep) { $act = '只同步'; $notes += '全年／持續更新，不歸檔' }
         elseif ($st -eq '已同步') { $act = '歸檔' }
         else { $act = '同步歸檔' }
         if ($st -eq '兩邊內容不同') { $act = '待人手處理' }
 
-        $explicitYear = (Test-AnyContains $i.Name $Cfg.scope.strongCurrent) -or (Test-AnyContains $i.Name $Cfg.scope.weakCurrent)
-        if ($act -like '待*' -or $how -like '內部*') { $conf = '低' }
+        $explicitYear = (Test-AnyContains "$Ctx $($i.Name)" $Cfg.scope.strongCurrent) -or (Test-AnyContains "$Ctx $($i.Name)" $Cfg.scope.weakCurrent)
+        if ($act -like '待*' -or $how -like '*推斷*') { $conf = '低' }
         elseif ($how -eq '學習' -or $act -eq '無需處理') { $conf = '高' }
         elseif ($explicitYear -and -not $cat.note -and ($cat.group -ne 'A' -or $sub)) { $conf = '高' }
         else { $conf = '中' }
-        Add-Row @{ 動作 = $act; 項目 = $i.Name; 來源 = $rel; 類別 = $cat.id; 目標 = (($targets | ForEach-Object { Get-RelPath $RootPath $_ }) -join ' | '); 狀態 = $st; 說明 = ($notes -join '；'); 批核 = ''; 信心 = $conf }
+        Add-Row @{ 動作 = $act; 項目 = $label; 來源 = $rel; 類別 = $cat.id; 目標 = (($targets | ForEach-Object { Get-RelPath $RootPath $_ }) -join ' | '); 狀態 = $st; 說明 = ($notes -join '；'); 批核 = ''; 信心 = $conf }
+        return $scope
     }
+
+    $items = @()
+    foreach ($c in @(Get-ChildItem -LiteralPath $Ws -Force | Where-Object { $Cfg.exclude -notcontains $_.Name })) {
+        $items += @{ Item = $c; Source = 'ws'; Scope = '' }
+    }
+    # 900_已完成 內的檔案已處理完畢，不再掃描
+    foreach ($it in $items) { $it.Scope = Invoke-Item $it.Item $it.Source '' 0 }
 
     # 重複舊版（只看工作區內、2627 範圍的檔案）
     if ($Cfg.archiveRules.duplicateVersions) {
@@ -343,7 +429,7 @@ function Invoke-Report {
         foreach ($g in $groups) {
             $sorted = @($g.Group | Sort-Object LastWriteTime -Descending)
             foreach ($o in ($sorted | Select-Object -Skip 1)) {
-                Add-Row @{ 動作 = '封存'; 項目 = $o.Name; 來源 = (Get-RelPath $RootPath $o.FullName); 類別 = '重複舊版'; 目標 = ''; 狀態 = '有較新版本'; 說明 = "保留最新：$($sorted[0].Name)"; 批核 = '' }
+                Add-Row @{ 動作 = '過時'; 項目 = $o.Name; 來源 = (Get-RelPath $RootPath $o.FullName); 類別 = '重複舊版'; 目標 = ''; 狀態 = '有較新版本'; 說明 = "保留最新：$($sorted[0].Name)"; 批核 = '' }
             }
         }
     }
@@ -384,7 +470,7 @@ function Invoke-Report {
     [void]$md.AppendLine("- 根目錄：$(Split-Path -Leaf $RootPath)　｜　N:：$(if ($NOk) {'已連線'} else {'未連線'})")
     [void]$md.AppendLine("- 信心：高 $($high.Count) 項（可一句批核）、須審查 $($review.Count) 項")
     foreach ($g in ($rows | Group-Object 動作)) { [void]$md.AppendLine("- $($g.Name)：$($g.Count) 項") }
-    if ($ignored) { [void]$md.AppendLine("- 依學習規則略過（你曾表示不處理）：$ignored 項") }
+    if ($script:Ignored) { [void]$md.AppendLine("- 依學習規則略過（你曾表示不處理）：$($script:Ignored) 項") }
     if ($script:OvHits.Count) { [void]$md.AppendLine("- 學習規則命中：" + (($script:OvHits.Keys | ForEach-Object { "$_ ×$($script:OvHits[$_])" }) -join '、')) }
     if ($mirrorNote) { [void]$md.AppendLine("- $mirrorNote") }
     foreach ($sec in @(@{ T = '須審查（中／低信心）'; R = $review }, @{ T = '高信心（可回覆「高信心全部執行」）'; R = $high })) {
@@ -402,27 +488,13 @@ function Invoke-Report {
     [void]$md.AppendLine('- 最快：開同一資料夾的 `review.html`，按 Y／N、揀類別，按「儲存」得 `plan_reviewed.csv`。')
     [void]$md.AppendLine('- Excel：編輯 `plan.csv` 的「批核／改類別／改目標／記住」欄，另存「CSV UTF-8」。')
     [void]$md.AppendLine('- 對話：回覆例如「高信心全部 Y；7 N 記住；9 改 A-校友會 記住；12 改目標 02_中文」。')
-    [void]$md.AppendLine('- 改類別可填：' + (($Cfg.categories | ForEach-Object { $_.id }) -join '、') + '、封存')
+    [void]$md.AppendLine('- 改類別可填：' + (($Cfg.categories | ForEach-Object { $_.id }) -join '、') + '、過時')
     [void]$md.AppendLine('- 記住＝Y（記住此項目名）或填關鍵詞（名稱含此詞者下次同樣處理）。')
     [void]$md.AppendLine('')
     [void]$md.AppendLine('> 報告完成，未改動任何檔案。')
     [IO.File]::WriteAllText((Join-Path $OutDir 'report.md'), $md.ToString(), (New-Object System.Text.UTF8Encoding($true)))
 
-    # 審查頁：把資料嵌入 review-template.html
-    $tpl = Join-Path $ScriptDir 'review-template.html'
-    if (Test-Path -LiteralPath $tpl) {
-        $data = [ordered]@{
-            generated  = $Now.ToString('yyyy-MM-dd HH:mm')
-            stamp      = $Stamp
-            planDir    = (Resolve-Path -LiteralPath $OutDir).Path
-            cols       = $PlanCols
-            categories = @($Cfg.categories | ForEach-Object { [ordered]@{ id = $_.id; group = $_.group } })
-            rows       = @($rows | Select-Object $PlanCols)
-        }
-        $json = (ConvertTo-Json -InputObject $data -Depth 5 -Compress).Replace('</', '<\/')
-        $html = [IO.File]::ReadAllText($tpl, [Text.Encoding]::UTF8).Replace('/*__DATA__*/null', $json)
-        [IO.File]::WriteAllText((Join-Path $OutDir 'review.html'), $html, (New-Object System.Text.UTF8Encoding($false)))
-    }
+    [void](Write-ReviewHtml @($rows) $OutDir)
 
     Write-Host "報告：$(Join-Path $OutDir 'report.md')"
     Write-Host "計劃：$planPath"
@@ -488,8 +560,9 @@ function Invoke-Execute {
         elseif ($tok -match '^\d+$') { $ids += [int]$tok }
         else { throw "看不懂批核編號：$tok" }
     }
-    $archiveBase = Join-Path (Join-Path $RootPath $Cfg.archiveFolder) $Now.ToString('yyyyMMdd')
+    # 不設封存區：已歸檔原件 → 900_已完成\2627；過時檔案 → 900_已完成\過時檔案\<日期>
     $doneDir = Join-Path $RootPath $Cfg.doneFolder
+    $staleBase = Join-Path (Join-Path $RootPath $Cfg.staleFolder) $Now.ToString('yyyyMMdd')
     $skipped = 0
 
     # 套用審查修正：改類別／改目標 → 重新計算動作與目標
@@ -501,7 +574,7 @@ function Invoke-Execute {
         $tg = @($r.目標 -split '\s*\|\s*' | Where-Object { $_ })
         $newCat = ([string]$r.改類別).Trim()
         $newTgt = ([string]$r.改目標).Trim()
-        if ($newCat -eq '封存') { $act = '封存'; $tg = @() }
+        if ($newCat -in @('過時', '封存')) { $act = '過時'; $tg = @() }
         elseif ($newCat -or $newTgt) {
             $cat = $null
             if ($newCat) {
@@ -524,8 +597,8 @@ function Invoke-Execute {
         $work += [pscustomobject]@{ Row = $r; Act = $act; Targets = $tg }
     }
 
-    # 先封存（例如工作項目內的重複舊版），再同步歸檔
-    $ordered = @($work | Where-Object { $_.Act -eq '封存' }) + @($work | Where-Object { $_.Act -ne '封存' })
+    # 先移走過時檔（例如工作項目內的重複舊版），再同步歸檔
+    $ordered = @($work | Where-Object { $_.Act -eq '過時' }) + @($work | Where-Object { $_.Act -ne '過時' })
     foreach ($w in $ordered) {
         $r = $w.Row
         $srcPath = Resolve-Full $RootPath $r.來源
@@ -539,13 +612,15 @@ function Invoke-Execute {
                     }
                 }
                 if ($w.Act -ne '只同步') {
-                    if ($allOk) { [void](Move-Safe $srcPath (Join-Path $doneDir (Split-Path -Leaf $srcPath))) }
+                    # 已確認歸檔 → 原件移入 900_已完成\2627（子項目保留上層資料夾名）
+                    $relW = Get-RelPath (Join-Path $RootPath $Cfg.workspace) $srcPath
+                    if ($allOk) { [void](Move-Safe $srcPath (Join-Path $doneDir $relW)) }
                     else { Write-Change 'Move' $srcPath $doneDir '有衝突-暫不歸檔' }
                 }
             }
-            '^封存$' {
+            '^過時$' {
                 $rel = Get-RelPath (Join-Path $RootPath $Cfg.workspace) $srcPath
-                [void](Move-Safe $srcPath (Join-Path $archiveBase $rel))
+                [void](Move-Safe $srcPath (Join-Path $staleBase $rel))
             }
             '^互補複製$' { [void](Copy-Merge $srcPath (Resolve-Full $RootPath $r.目標)) }
             '^無需處理$' { }
@@ -616,7 +691,7 @@ function Invoke-Learn {
         if (Test-Yes $mem) { $type = 'exact'; $match = $r.項目 } else { $type = 'contains'; $match = $mem }
         $rule = [ordered]@{ match = $match; type = $type }
         if ($decision -eq '拒絕') { $rule.action = 'ignore' }
-        elseif ($newCat -eq '封存') { $rule.action = '封存' }
+        elseif ($newCat -in @('過時', '封存')) { $rule.action = '過時' }
         elseif ($newCat) {
             if (-not (Get-CategoryById $newCat)) { Write-Host "略過 #$($r.ID)：類別「$newCat」不存在"; continue }
             $rule.category = $newCat
@@ -674,7 +749,7 @@ function Invoke-Learn {
     if (-not $Apply) { Write-Host "預覽（未寫入規則，加 -Apply 才寫入）：$mdPath"; return $mdPath }
     $ovOut = [ordered]@{
         version = 1
-        _說明   = '學習規則：由 -Mode Learn 從你的審查修正產生。type＝exact（名稱相同）／contains（名稱含 match）；category／targets／action（ignore＝不再建議、封存）。可人手改。'
+        _說明   = '學習規則：由 -Mode Learn 從你的審查修正產生。type＝exact（名稱相同）／contains（名稱含 match）；category／targets／action（ignore＝不再建議、過時＝移入 900_已完成\\過時檔案）。可人手改。'
         rules   = @($list)
     }
     [IO.File]::WriteAllText($Overrides, (ConvertTo-Json -InputObject $ovOut -Depth 5), (New-Object System.Text.UTF8Encoding($false)))
@@ -707,4 +782,5 @@ switch ($Mode) {
     'Execute' { Invoke-Execute }
     'Undo' { Invoke-Undo }
     'Learn' { Invoke-Learn }
+    'Review' { Invoke-Review }
 }

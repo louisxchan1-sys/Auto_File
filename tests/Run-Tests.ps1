@@ -49,6 +49,19 @@ MkFile "$HkDir\家教會\26-27\onlyLocal.docx" 'L'
 MkFile "$NDir\家教會\26-27\onlyN.docx" 'N'
 MkFile "$HkDir\家教會\26-27\diff.docx" 'local-diff'
 MkFile "$NDir\家教會\26-27\diff.docx" 'n-diff-longer'
+# 子資料夾逐層判斷：THS 內各資料夾分去不同位置
+MkFile "$WsDir\THS\中四 Ch3 工作紙\a.docx" 'ths-ws'
+MkFile "$WsDir\THS\中五 小測\q.docx" 'ths-quiz'
+MkFile "$WsDir\THS\不明資料\z.docx" 'ths-unknown'
+# 文件內容判斷：名稱看不出，靠內文
+MkFile "$WsDir\會議資料\note.txt" '本文件為校友會會員大會議程'
+Add-Type -AssemblyName System.IO.Compression; Add-Type -AssemblyName System.IO.Compression.FileSystem
+New-Item -ItemType Directory -Force -Path "$WsDir\交流文件" | Out-Null
+$zp = "$WsDir\交流文件\行程表.docx"
+$zip = [IO.Compression.ZipFile]::Open($zp, 'Create')
+$sw = New-Object IO.StreamWriter($zip.CreateEntry('word/document.xml').Open())
+$sw.Write('<w:document><w:body><w:p><w:r><w:t>2026-27 姊妹學校交流行程</w:t></w:r></w:p></w:body></w:document>'); $sw.Close(); $zip.Dispose()
+(Get-Item -LiteralPath $zp).LastWriteTime = [datetime]'2026-10-15'
 New-Item -ItemType Directory -Force -Path "$NDir\校友會\2026-2027", "$NDir\姊妹學校\26-27" | Out-Null
 foreach ($sub in '01_旅遊與款待', '02_中文', '07_PTH') { New-Item -ItemType Directory -Force -Path (Join-Path $BmkcRoot $sub) | Out-Null }
 Write-Host "模擬資料：$Base"
@@ -70,11 +83,15 @@ $expect = @(
     @('THS 中四 Ch3 工作紙', '同步歸檔', 'B-THS工作紙'),
     @('家長資訊發放(全年)', '只同步', 'A-家教會'),
     @('雜項資料', '待用戶指派', ''),
-    @('北區醫院賣旗日_25-26', '封存', '舊年度'),
-    @('舊資料夾無年份', '封存', '舊年度'),
-    @('~$暫存.docx', '封存', '暫存檔'),
-    @('通告.docx', '封存', '重複舊版'),
-    @('家教會第一次會議(03-09-2026)', '無需處理', 'A-家教會'),
+    @('北區醫院賣旗日_25-26', '過時', '舊年度'),
+    @('舊資料夾無年份', '過時', '舊年度'),
+    @('~$暫存.docx', '過時', '暫存檔'),
+    @('通告.docx', '過時', '重複舊版'),
+    @('THS\中四 Ch3 工作紙', '同步歸檔', 'B-THS工作紙'),
+    @('THS\中五 小測', '同步歸檔', 'B-THS小測'),
+    @('THS\不明資料', '待用戶指派', ''),
+    @('會議資料', '同步歸檔', 'A-校友會'),
+    @('交流文件', '同步歸檔', 'A-姊妹學校'),
     @('onlyLocal.docx', '互補複製', 'N:互補'),
     @('onlyN.docx', '互補複製', 'N:互補'),
     @('diff.docx', '待人手處理', 'N:互補')
@@ -86,6 +103,9 @@ foreach ($e in $expect) {
 Check ((Row '校友會第二次會議').狀態 -eq '只同步了一處') '校友會狀態＝只同步了一處'
 Check ((Row '第二次家長日(23-01-2027)').目標 -like '*CMC 文件\2627\家長日*') '家長日 → CMC 文件\家長日 子資料夾'
 Check (-not (Row 'x.txt')) '排除 000_批改'
+Check (-not (Row '家教會第一次會議(03-09-2026)')) '900_已完成 不再掃描'
+Check (-not (Row 'THS')) 'THS 上層不作一項，改為逐個子資料夾'
+Check ((Row '會議資料').信心 -eq '低' -and (Row '會議資料').說明 -like '*內文推斷*') '內容推斷標低信心'
 Check ((Row '第二次家長日(23-01-2027)').信心 -eq '高') '信心：有年份＋名稱吻合＝高'
 Check ((Row '校友會第二次會議').信心 -eq '中') '信心：無年份標記＝中'
 Check ((Row '雜項資料').信心 -eq '低') '信心：待用戶指派＝低'
@@ -107,14 +127,18 @@ $after = Snapshot
 $hashesAfter = @{}; foreach ($v in $after.Values) { $hashesAfter[$v] = $true }
 Check (@($before.Values | Where-Object { -not $hashesAfter.ContainsKey($_) }).Count -eq 0) '沒有任何檔案內容遺失（無刪除、無覆蓋）'
 $DoneDir = Join-Path $WsDir '900_已完成\2627'
-$ArchDir = Join-Path $WsDir ('_封存\' + $Now.ToString('yyyyMMdd'))
+$ArchDir = Join-Path $WsDir ('900_已完成\過時檔案\' + $Now.ToString('yyyyMMdd'))
 Check (Test-Path -LiteralPath "$HkDir\家教會\26-27\第二次家長日(23-01-2027)\通告_v2.docx") '第一份：家教會\26-27'
 Check (Test-Path -LiteralPath "$CmcDir\家長日\第二次家長日(23-01-2027)\通告_v2.docx") '第二份：CMC 文件\2627\家長日'
 Check (Test-Path -LiteralPath "$NDir\家教會\26-27\第二次家長日(23-01-2027)\通告_v2.docx") '第三份：N:\家教會\26-27'
-Check (-not (Test-Path -LiteralPath "$HkDir\家教會\26-27\第二次家長日(23-01-2027)\通告.docx")) '重複舊版先封存，不會被同步'
+Check (-not (Test-Path -LiteralPath "$HkDir\家教會\26-27\第二次家長日(23-01-2027)\通告.docx")) '重複舊版先移走，不會被同步'
 Check (Test-Path -LiteralPath "$DoneDir\第二次家長日(23-01-2027)") '原件移入 900_已完成\2627'
-Check (Test-Path -LiteralPath "$ArchDir\第二次家長日(23-01-2027)\通告.docx") '舊版移入封存區（保留相對路徑）'
-Check (Test-Path -LiteralPath "$ArchDir\北區醫院賣旗日_25-26\便條.docx") '舊年度封存'
+Check (Test-Path -LiteralPath "$ArchDir\第二次家長日(23-01-2027)\通告.docx") '舊版移入 900_已完成\過時檔案（保留相對路徑）'
+Check (Test-Path -LiteralPath "$ArchDir\北區醫院賣旗日_25-26\便條.docx") '舊年度移入 900_已完成\過時檔案'
+Check (Test-Path -LiteralPath "$BmkcRoot\01_旅遊與款待\02_評估\01_小測\中五 小測\q.docx") 'THS 子資料夾：小測路由'
+Check (Test-Path -LiteralPath "$DoneDir\THS\中四 Ch3 工作紙\a.docx") 'THS 子資料夾：原件移入 900_已完成\2627\THS'
+Check (Test-Path -LiteralPath "$WsDir\THS\不明資料\z.docx") 'THS 子資料夾：判斷不到的不動'
+Check (-not (Test-Path -LiteralPath "$WsDir\_封存")) '不設封存區'
 Check (Test-Path -LiteralPath "$WsDir\家長資訊發放(全年)\宣傳.pdf") '(全年) 只同步不歸檔'
 Check (Test-Path -LiteralPath "$WsDir\寧夏姊妹學校交流團_2627\行程.docx") '衝突項目未被移動'
 Check ([IO.File]::ReadAllText("$HkDir\姊妹學校\26-27\寧夏姊妹學校交流團_2627\行程.docx") -eq '目標已有另一個較長的版本') '衝突目標未被覆蓋'
@@ -127,7 +151,8 @@ Check (Test-Path -LiteralPath "$BmkcRoot\01_旅遊與款待\01_教學\02_工作�
 # ---------- 4. 還原 ----------
 & $ScriptPath -Overrides $Ov -LearnLog $LL -Mode Undo -ChangeLog $log -Apply | Out-Null
 Check (Test-Path -LiteralPath "$WsDir\第二次家長日(23-01-2027)\通告.docx") '還原：舊版搬回工作區'
-Check (Test-Path -LiteralPath "$WsDir\北區醫院賣旗日_25-26\便條.docx") '還原：封存項目搬回'
+Check (Test-Path -LiteralPath "$WsDir\北區醫院賣旗日_25-26\便條.docx") '還原：過時項目搬回'
+Check (Test-Path -LiteralPath "$WsDir\THS\中四 Ch3 工作紙\a.docx") '還原：子資料夾搬回原位'
 Check (-not (Test-Path -LiteralPath "$DoneDir\第二次家長日(23-01-2027)")) '還原：900_已完成 搬回'
 
 # ---------- 5. 審查修正 → 執行 → 學習 ----------
@@ -141,6 +166,10 @@ foreach ($r in $rows2) {
 }
 $rev = Join-Path $out2 'plan_reviewed.csv'
 $rows2 | Export-Csv -LiteralPath $rev -NoTypeInformation -Encoding UTF8
+($rows2 | Where-Object { $_.項目 -eq '雜項資料' }).AI意見 = '測試：AI 覆核理由'
+$rows2 | Export-Csv -LiteralPath (Join-Path $out2 'plan.csv') -NoTypeInformation -Encoding UTF8
+& $ScriptPath -Overrides $Ov -LearnLog $LL -Mode Review -Plan (Join-Path $out2 'plan.csv') -Now $Now | Out-Null
+Check ([IO.File]::ReadAllText((Join-Path $out2 'review.html')).Contains('測試：AI 覆核理由')) 'Review 模式：AI 意見重新寫入 review.html'
 & $ScriptPath -Overrides $Ov -LearnLog $LL -Mode Execute -Root $BmkcRoot -NRoot $NDir -Plan $rev -Approve '全部' -Apply -Now $Now | Out-Null
 Check (Test-Path -LiteralPath "$HkDir\校友會\2026-2027\雜項資料\a.txt") '改類別：雜項資料 → 校友會'
 Check (Test-Path -LiteralPath "$NDir\校友會\2026-2027\雜項資料\a.txt") '改類別：連 N: 第三份'
