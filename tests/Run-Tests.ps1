@@ -1,0 +1,126 @@
+﻿<#
+  離線測試：建立模擬 BMKC＋N: 資料夾（在 %TEMP%），跑「報告 → 模擬執行 → 真正執行 → 還原」，逐項核對。
+  不會碰真實工作區。用法：powershell -ExecutionPolicy Bypass -File tests\Run-Tests.ps1
+#>
+$ErrorActionPreference = 'Stop'
+try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
+$Here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$S = Join-Path $Here '..\scripts\Invoke-AutoFile.ps1'
+$Base = Join-Path ([IO.Path]::GetTempPath()) ("AutoFileTest_" + (Get-Date -Format 'yyyyMMddHHmmss'))
+$R = Join-Path $Base 'BMKC'; $N = Join-Path $Base 'N'
+$Now = [datetime]'2026-12-06 12:00'
+$script:Fail = 0; $script:Pass = 0
+function Check([bool]$Cond, [string]$Msg) {
+    if ($Cond) { $script:Pass++; Write-Host "PASS  $Msg" -ForegroundColor Green }
+    else { $script:Fail++; Write-Host "FAIL  $Msg" -ForegroundColor Red }
+}
+function MkFile([string]$Path, [string]$Text, [string]$Date = '2026-10-15') {
+    New-Item -ItemType Directory -Path (Split-Path -Parent $Path) -Force | Out-Null
+    [IO.File]::WriteAllText($Path, $Text, (New-Object System.Text.UTF8Encoding($false)))
+    (Get-Item -LiteralPath $Path).LastWriteTime = [datetime]$Date
+}
+function Snapshot { $h = @{}; Get-ChildItem -LiteralPath $Base -Recurse -File -Force | ForEach-Object { $h[$_.FullName] = (Get-FileHash -LiteralPath $_.FullName -Algorithm MD5).Hash }; return $h }
+
+# ---------- 模擬資料 ----------
+$W = Join-Path $R '00_工作區'
+$HK = Join-Path $R '03_行政\家校合作與對外聯繫'
+$CMC = Join-Path $HK 'CMC 文件\2627'
+MkFile "$W\第二次家長日(23-01-2027)\通告.docx" '舊版通告' '2026-11-01'
+MkFile "$W\第二次家長日(23-01-2027)\通告_v2.docx" '新版通告內容' '2026-11-20'
+MkFile "$W\校友會第二次會議\議程.docx" '校友會議程'
+MkFile "$HK\校友會\2026-2027\校友會第二次會議\議程.docx" '校友會議程'          # 只同步了一處
+MkFile "$W\寧夏姊妹學校交流團_2627\行程.docx" '工作區版本' '2026-10-01'
+MkFile "$HK\姊妹學校\26-27\寧夏姊妹學校交流團_2627\行程.docx" '目標已有另一個較長的版本' '2026-11-01'  # 衝突
+MkFile "$W\THS 中四 Ch3 工作紙\Ch3工作紙.docx" 'ws'
+MkFile "$W\家長資訊發放(全年)\宣傳.pdf" 'pdf'
+MkFile "$W\雜項資料\a.txt" 'x'
+MkFile "$W\北區醫院賣旗日_25-26\便條.docx" 'old' '2026-06-27'
+MkFile "$W\舊資料夾無年份\b.docx" 'old' '2026-03-01'
+MkFile "$W\~`$暫存.docx" 'tmp'
+MkFile "$W\000_批改\x.txt" 'skip'
+MkFile "$W\900_已完成\2627\家教會第一次會議(03-09-2026)\紀錄.docx" 'done'
+MkFile "$HK\家教會\26-27\家教會第一次會議(03-09-2026)\紀錄.docx" 'done'
+MkFile "$CMC\家教會第一次會議(03-09-2026)\紀錄.docx" 'done'
+MkFile "$N\家教會\26-27\家教會第一次會議(03-09-2026)\紀錄.docx" 'done'
+MkFile "$HK\家教會\26-27\onlyLocal.docx" 'L'
+MkFile "$N\家教會\26-27\onlyN.docx" 'N'
+MkFile "$HK\家教會\26-27\diff.docx" 'local-diff'
+MkFile "$N\家教會\26-27\diff.docx" 'n-diff-longer'
+New-Item -ItemType Directory -Force -Path "$N\校友會\2026-2027", "$N\姊妹學校\26-27" | Out-Null
+foreach ($d in '01_旅遊與款待', '02_中文', '07_PTH') { New-Item -ItemType Directory -Force -Path (Join-Path $R $d) | Out-Null }
+Write-Host "模擬資料：$Base"
+
+# ---------- 1. 報告 ----------
+$before = Snapshot
+$out = Join-Path $Base 'out'
+$plan = & $S -Mode Report -Root $R -NRoot $N -OutDir $out -Now $Now | Select-Object -Last 1
+Check (Test-Path -LiteralPath $plan) '產生 plan.csv'
+Check (Test-Path -LiteralPath (Join-Path $out 'report.md')) '產生 report.md'
+$after = Snapshot
+Check (@($before.Keys | Where-Object { $after[$_] -ne $before[$_] }).Count -eq 0) '報告階段沒有改動任何既有檔案'
+$rows = @(Import-Csv -LiteralPath $plan -Encoding UTF8)
+function Row([string]$Item) { $rows | Where-Object { $_.項目 -eq $Item } | Select-Object -First 1 }
+$expect = @(
+    @('第二次家長日(23-01-2027)', '同步歸檔', 'A-家教會'),
+    @('校友會第二次會議', '同步歸檔', 'A-校友會'),
+    @('寧夏姊妹學校交流團_2627', '待人手處理', 'A-姊妹學校'),
+    @('THS 中四 Ch3 工作紙', '同步歸檔', 'B-THS工作紙'),
+    @('家長資訊發放(全年)', '只同步', 'A-家教會'),
+    @('雜項資料', '待用戶指派', ''),
+    @('北區醫院賣旗日_25-26', '封存', '舊年度'),
+    @('舊資料夾無年份', '封存', '舊年度'),
+    @('~$暫存.docx', '封存', '暫存檔'),
+    @('通告.docx', '封存', '重複舊版'),
+    @('家教會第一次會議(03-09-2026)', '無需處理', 'A-家教會'),
+    @('onlyLocal.docx', '互補複製', 'N:互補'),
+    @('onlyN.docx', '互補複製', 'N:互補'),
+    @('diff.docx', '待人手處理', 'N:互補')
+)
+foreach ($e in $expect) {
+    $r = Row $e[0]
+    Check ($r -and $r.動作 -eq $e[1] -and $r.類別 -eq $e[2]) ("報告：{0} → {1} {2}（實得：{3} {4}）" -f $e[0], $e[1], $e[2], $r.動作, $r.類別)
+}
+Check ((Row '校友會第二次會議').狀態 -eq '只同步了一處') '校友會狀態＝只同步了一處'
+Check ((Row '第二次家長日(23-01-2027)').目標 -like '*CMC 文件\2627\家長日*') '家長日 → CMC 文件\家長日 子資料夾'
+Check (-not (Row 'x.txt')) '排除 000_批改'
+
+# ---------- 2. 模擬執行（無 -Apply） ----------
+$log = & $S -Mode Execute -Root $R -Plan $plan -Approve all -Now $Now | Select-Object -Last 1
+$after = Snapshot
+$changed = @($before.Keys | Where-Object { $after[$_] -ne $before[$_] }).Count
+$extra = @($after.Keys | Where-Object { -not $before.ContainsKey($_) -and -not $_.StartsWith($out) }).Count
+Check ($changed -eq 0 -and $extra -eq 0) '模擬執行沒有改動檔案（只在報告資料夾多了紀錄）'
+Check ($log -like '*_模擬.csv') '模擬執行產生 _模擬 變更清單'
+
+# ---------- 3. 真正執行 ----------
+$log = & $S -Mode Execute -Root $R -Plan $plan -Approve all -Apply -Now $Now | Select-Object -Last 1
+$after = Snapshot
+$hashesAfter = @{}; foreach ($v in $after.Values) { $hashesAfter[$v] = $true }
+Check (@($before.Values | Where-Object { -not $hashesAfter.ContainsKey($_) }).Count -eq 0) '沒有任何檔案內容遺失（無刪除、無覆蓋）'
+$D = Join-Path $W '900_已完成\2627'
+$A = Join-Path $W ('_封存\' + $Now.ToString('yyyyMMdd'))
+Check (Test-Path -LiteralPath "$HK\家教會\26-27\第二次家長日(23-01-2027)\通告_v2.docx") '第一份：家教會\26-27'
+Check (Test-Path -LiteralPath "$CMC\家長日\第二次家長日(23-01-2027)\通告_v2.docx") '第二份：CMC 文件\2627\家長日'
+Check (Test-Path -LiteralPath "$N\家教會\26-27\第二次家長日(23-01-2027)\通告_v2.docx") '第三份：N:\家教會\26-27'
+Check (-not (Test-Path -LiteralPath "$HK\家教會\26-27\第二次家長日(23-01-2027)\通告.docx")) '重複舊版先封存，不會被同步'
+Check (Test-Path -LiteralPath "$D\第二次家長日(23-01-2027)") '原件移入 900_已完成\2627'
+Check (Test-Path -LiteralPath "$A\第二次家長日(23-01-2027)\通告.docx") '舊版移入封存區（保留相對路徑）'
+Check (Test-Path -LiteralPath "$A\北區醫院賣旗日_25-26\便條.docx") '舊年度封存'
+Check (Test-Path -LiteralPath "$W\家長資訊發放(全年)\宣傳.pdf") '(全年) 只同步不歸檔'
+Check (Test-Path -LiteralPath "$W\寧夏姊妹學校交流團_2627\行程.docx") '衝突項目未被移動'
+Check ([IO.File]::ReadAllText("$HK\姊妹學校\26-27\寧夏姊妹學校交流團_2627\行程.docx") -eq '目標已有另一個較長的版本') '衝突目標未被覆蓋'
+Check (Test-Path -LiteralPath "$W\雜項資料\a.txt") '待用戶指派不動'
+Check (Test-Path -LiteralPath "$N\家教會\26-27\onlyLocal.docx") 'OneDrive → N: 互補'
+Check (Test-Path -LiteralPath "$HK\家教會\26-27\onlyN.docx") 'N: → OneDrive 互補'
+Check ([IO.File]::ReadAllText("$N\家教會\26-27\diff.docx") -eq 'n-diff-longer') '兩邊不同不覆蓋'
+Check (Test-Path -LiteralPath "$R\01_旅遊與款待\01_教學\02_工作紙\THS 中四 Ch3 工作紙\Ch3工作紙.docx") 'THS 工作紙路由'
+
+# ---------- 4. 還原 ----------
+& $S -Mode Undo -ChangeLog $log -Apply | Out-Null
+Check (Test-Path -LiteralPath "$W\第二次家長日(23-01-2027)\通告.docx") '還原：舊版搬回工作區'
+Check (Test-Path -LiteralPath "$W\北區醫院賣旗日_25-26\便條.docx") '還原：封存項目搬回'
+Check (-not (Test-Path -LiteralPath "$D\第二次家長日(23-01-2027)")) '還原：900_已完成 搬回'
+
+Write-Host ''
+Write-Host ("結果：{0} 通過，{1} 失敗。模擬資料保留在 {2}（可人手刪除）" -f $script:Pass, $script:Fail, $Base)
+if ($script:Fail) { exit 1 }

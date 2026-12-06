@@ -1,0 +1,148 @@
+{
+  "_說明": "名稱→預期類別／年度。Python（test_rules.py）與 PowerShell（Run-Tests.ps1）共用。lastWrite 用於無年份標記時判斷。",
+  "cases": [
+    {
+      "name": "第二次家長日(23-01-2027)",
+      "lastWrite": "2026-12-01",
+      "scope": "2627",
+      "category": "A-家教會"
+    },
+    {
+      "name": "家教會第一次會議(03-09-2026)",
+      "lastWrite": "2026-09-03",
+      "scope": "2627",
+      "category": "A-家教會"
+    },
+    {
+      "name": "2627_家長獎勵計劃.docx",
+      "lastWrite": "2026-10-01",
+      "scope": "2627",
+      "category": "A-家教會"
+    },
+    {
+      "name": "校友會第二次會議",
+      "lastWrite": "2026-11-20",
+      "scope": "2627",
+      "category": "A-校友會"
+    },
+    {
+      "name": "寧夏姊妹學校交流團_2627",
+      "lastWrite": "2026-10-10",
+      "scope": "2627",
+      "category": "A-姊妹學校"
+    },
+    {
+      "name": "家校合作大使培訓",
+      "lastWrite": "2026-10-10",
+      "scope": "2627",
+      "category": "A-家校組"
+    },
+    {
+      "name": "家長資訊發放(全年)",
+      "lastWrite": "2026-11-30",
+      "scope": "2627",
+      "category": "A-家教會"
+    },
+    {
+      "name": "THS 中四 Ch3 工作紙",
+      "lastWrite": "2026-10-05",
+      "scope": "2627",
+      "category": "B-THS工作紙"
+    },
+    {
+      "name": "THS 中五 改正工作紙",
+      "lastWrite": "2026-10-05",
+      "scope": "2627",
+      "category": "B-THS跟進工作紙"
+    },
+    {
+      "name": "THS中六上學期考試",
+      "lastWrite": "2026-12-01",
+      "scope": "2627",
+      "category": "B-THS測考試卷"
+    },
+    {
+      "name": "THS 考試範圍 中四",
+      "lastWrite": "2026-11-01",
+      "scope": "2627",
+      "category": "B-THS測考範圍"
+    },
+    {
+      "name": "中六THS模擬試",
+      "lastWrite": "2026-11-15",
+      "scope": "2627",
+      "category": "B-THS活動"
+    },
+    {
+      "name": "THS共同備課登記(全年)",
+      "lastWrite": "2026-11-30",
+      "scope": "2627",
+      "category": "B-THS共同備課"
+    },
+    {
+      "name": "中文科 文言範文筆記",
+      "lastWrite": "2026-10-20",
+      "scope": "2627",
+      "category": "C-中文"
+    },
+    {
+      "name": "PTH 中一 課業",
+      "lastWrite": "2026-10-20",
+      "scope": "2627",
+      "category": "C-普通話"
+    },
+    {
+      "name": "雜項資料",
+      "lastWrite": "2026-10-20",
+      "scope": "2627",
+      "category": ""
+    },
+    {
+      "name": "THS 家長日 簡介",
+      "lastWrite": "2026-10-20",
+      "scope": "2627",
+      "category": "",
+      "ambiguous": true
+    },
+    {
+      "name": "THS 中四 雜項",
+      "lastWrite": "2026-10-20",
+      "scope": "2627",
+      "category": ""
+    },
+    {
+      "name": "北區醫院賣旗日_25-26",
+      "lastWrite": "2026-06-27",
+      "scope": "old",
+      "category": ""
+    },
+    {
+      "name": "舊資料夾",
+      "lastWrite": "2026-03-01",
+      "scope": "old",
+      "category": ""
+    }
+  ],
+  "versionCases": [
+    [
+      "通告_v2.docx",
+      "通告.docx"
+    ],
+    [
+      "通告(1).docx",
+      "通告.docx"
+    ],
+    [
+      "第一次家長日通告F1_26-27_已修改.docx",
+      "第一次家長日通告f1_26-27.docx"
+    ],
+    [
+      "Gold Coast.pptx",
+      "gold coast.pptx"
+    ],
+    [
+      "議程 final.docx",
+      "議程.docx"
+    ]
+  ]
+}
