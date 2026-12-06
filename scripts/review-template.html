@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-HK">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>歸檔審查</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1d2330; --mute:#6b7280; --line:#e3e6eb; --hi:#16794c; --mid:#b26b00; --lo:#c0392b; --acc:#2453d6; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.5 "Microsoft JhengHei","PingFang TC","Noto Sans TC",system-ui,sans-serif; background:var(--bg); color:var(--ink); }
+  header { position:sticky; top:0; z-index:5; background:var(--card); border-bottom:1px solid var(--line); padding:12px 20px; }
+  h1 { margin:0 0 4px; font-size:18px; }
+  .meta { color:var(--mute); font-size:12px; }
+  .bar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:10px; }
+  .chip, button { border:1px solid var(--line); background:#fff; border-radius:999px; padding:4px 12px; font:inherit; cursor:pointer; }
+  .chip.on { background:var(--ink); color:#fff; border-color:var(--ink); }
+  button.primary { background:var(--acc); color:#fff; border-color:var(--acc); border-radius:6px; }
+  button.plain { border-radius:6px; }
+  input[type=search] { border:1px solid var(--line); border-radius:6px; padding:5px 10px; font:inherit; min-width:200px; }
+  .stats { margin-left:auto; color:var(--mute); }
+  main { padding:12px 20px 80px; }
+  table { width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--line); }
+  th, td { padding:6px 8px; border-bottom:1px solid var(--line); text-align:left; vertical-align:top; }
+  th { background:#fafbfc; font-weight:600; white-space:nowrap; }
+  tr.yes { background:#f0faf4; } tr.no { background:#fbf1f0; color:var(--mute); }
+  .conf { font-weight:700; } .conf-高 { color:var(--hi); } .conf-中 { color:var(--mid); } .conf-低 { color:var(--lo); }
+  .path { color:var(--mute); font-size:12px; word-break:break-all; max-width:320px; }
+  .seg { display:inline-flex; border:1px solid var(--line); border-radius:6px; overflow:hidden; }
+  .seg button { border:0; border-radius:0; padding:3px 10px; }
+  .seg button.on.y { background:var(--hi); color:#fff; } .seg button.on.n { background:var(--lo); color:#fff; }
+  select, td input[type=text] { font:inherit; border:1px solid var(--line); border-radius:4px; padding:2px 4px; width:100%; min-width:120px; }
+  .edited { outline:2px solid var(--acc); }
+  footer { position:fixed; bottom:0; left:0; right:0; background:var(--card); border-top:1px solid var(--line); padding:8px 20px; font-size:12px; color:var(--mute); }
+  code { background:#eef1f5; padding:1px 4px; border-radius:3px; }
+  #toast { position:fixed; right:20px; bottom:50px; background:var(--ink); color:#fff; padding:8px 14px; border-radius:6px; display:none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>歸檔審查</h1>
+  <div class="meta" id="meta"></div>
+  <div class="bar">
+    <span class="chip on" data-f="review">須審查</span>
+    <span class="chip" data-f="高">高信心</span>
+    <span class="chip" data-f="all">全部</span>
+    <input type="search" id="q" placeholder="搜尋項目／類別">
+    <button class="plain" id="allHigh">高信心全部 Y</button>
+    <button class="plain" id="allVisible">可見項目全部 Y</button>
+    <button class="plain" id="copyCmd">複製批核句</button>
+    <button class="primary" id="save">儲存 plan_reviewed.csv</button>
+    <span class="stats" id="stats"></span>
+  </div>
+</header>
+<main>
+  <table>
+    <thead><tr><th>#</th><th>信心</th><th>動作</th><th>項目</th><th>類別</th><th>建議目標／狀態</th><th>批核</th><th>改類別</th><th>改目標（資料夾）</th><th>記住</th></tr></thead>
+    <tbody id="tb"></tbody>
+  </table>
+</main>
+<footer id="foot"></footer>
+<div id="toast"></div>
+<script>
+const DATA = /*__DATA__*/null;
+const KEY = 'autofile-review-' + DATA.stamp;
+const rows = DATA.rows.map(r => Object.assign({}, r));
+try { const saved = JSON.parse(localStorage.getItem(KEY) || 'null'); if (saved) for (const r of rows) Object.assign(r, saved[r.ID] || {}); } catch (e) {}
+let filter = 'review', query = '';
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const isY = v => /^\s*(Y|是|✓|OK)\s*$/i.test(v || '');
+const isN = v => /^\s*(N|否|✗|X|NO)\s*$/i.test(v || '');
+const catOpts = ['', ...DATA.categories.map(c => c.id), '封存'];
+
+function persist() {
+  const o = {}; for (const r of rows) o[r.ID] = { 批核: r.批核, 改類別: r.改類別, 改目標: r.改目標, 記住: r.記住 };
+  localStorage.setItem(KEY, JSON.stringify(o)); stats();
+}
+function visible(r) {
+  if (filter === 'review' && r.信心 === '高') return false;
+  if (filter === '高' && r.信心 !== '高') return false;
+  if (query && !(r.項目 + ' ' + r.類別 + ' ' + r.動作).toLowerCase().includes(query)) return false;
+  return true;
+}
+function render() {
+  const tb = $('#tb'); tb.innerHTML = '';
+  for (const r of rows.filter(visible)) {
+    const tr = document.createElement('tr');
+    tr.className = isY(r.批核) ? 'yes' : isN(r.批核) ? 'no' : '';
+    tr.innerHTML = `<td>${r.ID}</td><td class="conf conf-${esc(r.信心)}">${esc(r.信心)}</td><td>${esc(r.動作)}</td>
+      <td><b>${esc(r.項目)}</b><div class="path">${esc(r.來源)}</div></td><td>${esc(r.類別)}</td>
+      <td><div class="path">${esc(r.目標).replace(/ \| /g, '<br>')}</div><div>${esc(r.狀態)}${r.說明 ? '｜' + esc(r.說明) : ''}</div></td>
+      <td><span class="seg"><button class="y ${isY(r.批核) ? 'on' : ''}">Y</button><button class="n ${isN(r.批核) ? 'on' : ''}">N</button></span></td>
+      <td><select class="${r.改類別 ? 'edited' : ''}">${catOpts.map(c => `<option ${c === r.改類別 ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></td>
+      <td><input type="text" class="tgt ${r.改目標 ? 'edited' : ''}" value="${esc(r.改目標)}" placeholder="如 02_中文"></td>
+      <td><input type="text" class="mem ${r.記住 ? 'edited' : ''}" value="${esc(r.記住)}" placeholder="Y 或關鍵詞" style="min-width:90px"></td>`;
+    const [by, bn] = tr.querySelectorAll('.seg button');
+    by.onclick = () => { r.批核 = isY(r.批核) ? '' : 'Y'; persist(); render(); };
+    bn.onclick = () => { r.批核 = isN(r.批核) ? '' : 'N'; persist(); render(); };
+    tr.querySelector('select').onchange = e => { r.改類別 = e.target.value; if (r.改類別 && !isN(r.批核)) r.批核 = 'Y'; persist(); render(); };
+    tr.querySelector('.tgt').onchange = e => { r.改目標 = e.target.value.trim(); if (r.改目標 && !isN(r.批核)) r.批核 = 'Y'; persist(); render(); };
+    tr.querySelector('.mem').onchange = e => { r.記住 = e.target.value.trim(); persist(); render(); };
+    tb.appendChild(tr);
+  }
+  stats();
+}
+function stats() {
+  const y = rows.filter(r => isY(r.批核)).length, n = rows.filter(r => isN(r.批核)).length;
+  const fix = rows.filter(r => r.改類別 || r.改目標).length, mem = rows.filter(r => r.記住).length;
+  $('#stats').textContent = `共 ${rows.length}｜Y ${y}｜N ${n}｜修正 ${fix}｜記住 ${mem}｜未決 ${rows.length - y - n}`;
+}
+function toast(t) { const el = $('#toast'); el.textContent = t; el.style.display = 'block'; setTimeout(() => el.style.display = 'none', 2500); }
+function csv() {
+  const q = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+  return '﻿' + [DATA.cols.map(q).join(','), ...rows.map(r => DATA.cols.map(c => q(r[c])).join(','))].join('\r\n') + '\r\n';
+}
+function ranges(ids) {
+  ids.sort((a, b) => a - b); const out = [];
+  for (let i = 0; i < ids.length; i++) { let j = i; while (j + 1 < ids.length && ids[j + 1] === ids[j] + 1) j++; out.push(j > i ? `${ids[i]}-${ids[j]}` : `${ids[i]}`); i = j; }
+  return out.join(',');
+}
+$('#meta').textContent = `報告時間 ${DATA.generated}｜資料夾 ${DATA.planDir}｜修改會自動暫存於此瀏覽器`;
+$('#foot').innerHTML = `儲存後：<code>-Mode Execute -Plan "${esc(DATA.planDir)}\\plan_reviewed.csv"</code> 先模擬，確認後加 <code>-Apply</code>；再 <code>-Mode Learn -Plan …\\plan_reviewed.csv -Apply -Commit</code> 讓系統記住修正。`;
+document.querySelectorAll('.chip').forEach(c => c.onclick = () => { document.querySelectorAll('.chip').forEach(x => x.classList.remove('on')); c.classList.add('on'); filter = c.dataset.f; render(); });
+$('#q').oninput = e => { query = e.target.value.trim().toLowerCase(); render(); };
+$('#allHigh').onclick = () => { rows.forEach(r => { if (r.信心 === '高' && !isN(r.批核)) r.批核 = 'Y'; }); persist(); render(); };
+$('#allVisible').onclick = () => { rows.filter(visible).forEach(r => { if (!isN(r.批核)) r.批核 = 'Y'; }); persist(); render(); };
+$('#copyCmd').onclick = async () => {
+  const y = rows.filter(r => isY(r.批核)).map(r => +r.ID), parts = [];
+  if (y.length) parts.push('批核 ' + ranges(y));
+  const n = rows.filter(r => isN(r.批核)).map(r => +r.ID); if (n.length) parts.push('拒絕 ' + ranges(n));
+  rows.filter(r => r.改類別 || r.改目標 || r.記住).forEach(r => parts.push(`${r.ID}${r.改類別 ? ' 改 ' + r.改類別 : ''}${r.改目標 ? ' 改目標 ' + r.改目標 : ''}${r.記住 ? ' 記住' + (isY(r.記住) ? '' : '「' + r.記住 + '」') : ''}`));
+  const t = parts.join('；') || '（未有批核）';
+  try { await navigator.clipboard.writeText(t); toast('已複製：' + t.slice(0, 60)); } catch (e) { prompt('請複製：', t); }
+};
+$('#save').onclick = async () => {
+  const blob = new Blob([csv()], { type: 'text/csv;charset=utf-8' });
+  if (window.showSaveFilePicker) {
+    try {
+      const h = await showSaveFilePicker({ suggestedName: 'plan_reviewed.csv', types: [{ description: 'CSV', accept: { 'text/csv': ['.csv'] } }] });
+      const w = await h.createWritable(); await w.write(blob); await w.close(); toast('已儲存，請存放在報告資料夾'); return;
+    } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'plan_reviewed.csv'; a.click();
+  toast('已下載 plan_reviewed.csv，請移到報告資料夾');
+};
+render();
+</script>
+</body>
+</html>

@@ -20,11 +20,25 @@ powershell -ExecutionPolicy Bypass -File scripts\Invoke-AutoFile.ps1
 powershell -ExecutionPolicy Bypass -File scripts\Invoke-AutoFile.ps1 -Mode Execute -Plan reports\<時間>\plan.csv -Approve "1,3,5"
 # 3. Louis 確認後真正執行
 powershell -ExecutionPolicy Bypass -File scripts\Invoke-AutoFile.ps1 -Mode Execute -Plan reports\<時間>\plan.csv -Approve "1,3,5" -Apply
+# 學習（執行後）：寫入學習規則並推送 main
+powershell -ExecutionPolicy Bypass -File scripts\Invoke-AutoFile.ps1 -Mode Learn -Plan reports\<時間>\plan_reviewed.csv -Apply -Commit
 # 還原移動
 powershell -ExecutionPolicy Bypass -File scripts\Invoke-AutoFile.ps1 -Mode Undo -ChangeLog reports\<時間>\changes_<時間>.csv -Apply
 ```
 
+## 審查（Louis 用對話批核時）
+- 報告只逐項列「中／低信心」，高信心只報項數；提醒可開 `review.html`。
+- 把 Louis 的話轉成 plan.csv 欄位：批核 Y／N、改類別（類別 ID 或「封存」）、改目標（資料夾）、記住（Y 或關鍵詞），另存 `plan_reviewed.csv`（UTF-8），再 Execute。
+
+## 學習與自動優化（Louis 2026-12-06 授權：自動 commit 並合併 main）
+每次 Learn 後，讀 `learn_*.md`、`config/learning-log.csv`、`docs/偏好與習慣.md`，然後：
+1. **歸納邏輯**：找出重複修正背後的原因（例：「親子」字眼一律屬家教會；某類舊檔他一向保留），寫入 `docs/偏好與習慣.md`（每條：觀察 → 推斷的邏輯 → 已採取的規則改動），同一主題更新舊條目，不重複新增。
+2. **優化規則**：同一修正累積 ≥3 次 → 把關鍵詞加入 `config/routing.json` 對應類別，並從 `overrides.json` 移除已被吸收的 contains 規則；某類別被拒 ≥3 次 → 收窄關鍵詞或加 context。改規則同時在 `tests/cases.json` 加案例。
+3. **驗證**：`python tests/test_rules.py`、`tests\Check-Syntax.ps1`（或 `python tests/check_ps_syntax.py`）、`tests\Run-Tests.ps1` 全部通過才提交。
+4. **提交**：直接 commit 到 main 並 push（此倉不開 PR）；commit 訊息寫明改了甚麼、依據哪幾次修正。
+5. **界線**：自動優化只限規則檔、測試及文件；檔案搬移仍須 Louis 批核，絕不刪除檔案。偏好與 SSOT 衝突時以 SSOT 為準並告知 Louis。
+
 ## 回報格式
-- 報告：把 `report.md` 表格貼給 Louis，問批核哪幾項。
+- 報告：把「須審查」表格貼給 Louis，高信心只報項數，問批核哪幾項。
 - 執行後：一句總結（複製幾個檔、移動幾項、尚待處理幾項）＋變更清單路徑。
 - 收工：更新 Notion [Handoff]《BMKC 工作區自動歸檔系統》（狀態、≤15 行摘要、下一步、最後接手代理＝Antigravity）。

@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "_說明": "學習規則：由 -Mode Learn 從你的審查修正產生。type＝exact（名稱相同）／contains（名稱含 match）；category／targets／action（ignore＝不再建議、封存）。可人手改。",
+  "rules": []
+}
