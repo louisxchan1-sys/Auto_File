@@ -1,5 +1,5 @@
 {
-  "version": "3.1",
+  "version": "3.2",
   "_說明": "平台中立規則檔：Claude 與 Antigravity 共用。改規則只改此檔，腳本不用改。",
   "rootCandidates": [
     "C:\\Users\\CMC21\\OneDrive - bmkc.edu.hk\\桌面\\BMKC",
@@ -26,6 +26,24 @@
     "(全年)",
     "（全年）"
   ],
+  "completedPatterns": [
+    "已完成",
+    "已完",
+    "完結",
+    "已結束"
+  ],
+  "inProgressPatterns": [
+    "待覆",
+    "待辦",
+    "進行中",
+    "跟進中",
+    "籌備中",
+    "招標",
+    "草稿",
+    "未完成",
+    "WIP"
+  ],
+  "keepFutureDates": true,
   "ignoreFiles": [
     "~$*",
     "desktop.ini",

@@ -36,6 +36,7 @@ param(
     [string]$ChangeLog,
     [switch]$Apply,
     [string]$Overrides,
+    [string]$Schedule,
     [string]$LearnLog,
     [switch]$Commit,
     [datetime]$Now = (Get-Date)
@@ -50,11 +51,17 @@ $Cfg = Get-Content -LiteralPath $Config -Raw -Encoding UTF8 | ConvertFrom-Json
 
 $ConfigDir = Split-Path -Parent $Config
 if (-not $Overrides) { $Overrides = Join-Path $ConfigDir 'overrides.json' }
+if (-not $Schedule) { $Schedule = Join-Path $ConfigDir 'project-schedule.json' }
 if (-not $LearnLog) { $LearnLog = Join-Path $ConfigDir 'learning-log.csv' }
 $OvRules = @()
 if (Test-Path -LiteralPath $Overrides) {
     $ovObj = Get-Content -LiteralPath $Overrides -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($ovObj.rules) { $OvRules = @($ovObj.rules) }
+}
+$ScheduleItems = @()
+if (Test-Path -LiteralPath $Schedule) {
+    $schObj = Get-Content -LiteralPath $Schedule -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($schObj.projects) { $ScheduleItems = @($schObj.projects) }
 }
 $PlanCols = 'ID', '信心', '動作', '項目', '來源', '類別', '目標', '狀態', '說明', 'AI意見', '批核', '改類別', '改目標', '記住'
 
@@ -104,6 +111,90 @@ function Get-YearScope([string]$Name, [datetime]$LastWrite) {
     if (Test-AnyContains $Name $Cfg.scope.weakCurrent) { return '2627' }
     if ($LastWrite -ge [datetime]$Cfg.scope.cutoffDate) { return '2627' }
     return 'old'
+}
+
+# 從項目名稱擷取明確活動日期（排除 26-27／2026-27 等學年寫法）；若有多個日期取最遲者
+function Get-ItemEventDate([string]$Text) {
+    if (-not $Text) { return $null }
+    $best = $null
+    function Try-PickDate([int]$Yr, [int]$Mo, [int]$Dy) {
+        if ($Yr -lt 2020 -or $Yr -gt 2099 -or $Mo -lt 1 -or $Mo -gt 12) { return $null }
+        $maxD = [datetime]::DaysInMonth($Yr, $Mo)
+        if ($Dy -lt 1 -or $Dy -gt $maxD) { return $null }
+        return (New-Object datetime($Yr, $Mo, $Dy))
+    }
+    foreach ($m in [regex]::Matches($Text, '(?<!\d)(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?!\d)')) {
+        $dt = Try-PickDate ([int]$m.Groups[1].Value) ([int]$m.Groups[2].Value) ([int]$m.Groups[3].Value)
+        if ($dt -and (-not $best -or $dt -gt $best)) { $best = $dt }
+    }
+    foreach ($m in [regex]::Matches($Text, '(?<!\d)(\d{1,2})[-/](\d{1,2})[-/](\d{4})(?!\d)')) {
+        $dt = Try-PickDate ([int]$m.Groups[3].Value) ([int]$m.Groups[2].Value) ([int]$m.Groups[1].Value)
+        if ($dt -and (-not $best -or $dt -gt $best)) { $best = $dt }
+    }
+    foreach ($m in [regex]::Matches($Text, '(?i)(?<!\d)(?:xx|\?\?)[-/](\d{1,2})[-/](\d{4})(?!\d)')) {
+        $yr = [int]$m.Groups[2].Value; $mo = [int]$m.Groups[1].Value
+        if ($yr -ge 2020 -and $yr -le 2099 -and $mo -ge 1 -and $mo -le 12) {
+            $dt = Try-PickDate $yr $mo ([datetime]::DaysInMonth($yr, $mo))
+            if ($dt -and (-not $best -or $dt -gt $best)) { $best = $dt }
+        }
+    }
+    foreach ($m in [regex]::Matches($Text, '(\d{4})年(\d{1,2})月(?:(\d{1,2})日)?')) {
+        $yr = [int]$m.Groups[1].Value; $mo = [int]$m.Groups[2].Value
+        if ($yr -ge 2020 -and $yr -le 2099 -and $mo -ge 1 -and $mo -le 12) {
+            $dy = if ($m.Groups[3].Success) { [int]$m.Groups[3].Value } else { [datetime]::DaysInMonth($yr, $mo) }
+            $dt = Try-PickDate $yr $mo $dy
+            if ($dt -and (-not $best -or $dt -gt $best)) { $best = $dt }
+        }
+    }
+    return $best
+}
+
+# 查項目完成時間表（project-schedule.json）
+function Find-Schedule([string]$Label, [string]$Name) {
+    foreach ($p in $ScheduleItems) {
+        if (-not $p.match) { continue }
+        $pat = [string]$p.match
+        if (($Label -and $Label.IndexOf($pat, [StringComparison]::OrdinalIgnoreCase) -ge 0) -or
+            ($Name -and $Name.IndexOf($pat, [StringComparison]::OrdinalIgnoreCase) -ge 0)) {
+            return $p
+        }
+    }
+    return $null
+}
+
+# 判斷項目是否明顯未完成／跟進中（是則只同步不歸檔）
+function Test-InProgress([string]$Text, [string]$Label = '') {
+    $sch = Find-Schedule $Label $Text
+    if ($sch) {
+        $stVal = ([string]$sch.status).Trim()
+        if ($stVal -eq '已完成') { return @{ Keep = $false; Reason = ''; ForceReview = $false } }
+        if ($stVal -eq '待確認') {
+            return @{ Keep = $true; Reason = '完成時間待確認，暫不歸檔（請告知預計完成日）'; ForceReview = $true }
+        }
+        if ($stVal -eq '進行中') {
+            if ($sch.dueDate) {
+                $due = [datetime]$sch.dueDate
+                if ($due.Date -gt $Now.Date) {
+                    return @{ Keep = $true; Reason = "項目跟進中（預計完成 $($due.ToString('yyyy-MM-dd'))），不歸檔"; ForceReview = $false }
+                }
+                return @{ Keep = $false; Reason = "已過預計完成日（$($due.ToString('yyyy-MM-dd'))），請確認是否已完成歸檔"; ForceReview = $true }
+            }
+            return @{ Keep = $true; Reason = '項目跟進中（未定完成日），不歸檔'; ForceReview = $false }
+        }
+    }
+    if ($Cfg.completedPatterns -and (Test-AnyContains $Text $Cfg.completedPatterns)) {
+        return @{ Keep = $false; Reason = ''; ForceReview = $false }
+    }
+    if ($Cfg.inProgressPatterns -and (Test-AnyContains $Text $Cfg.inProgressPatterns)) {
+        return @{ Keep = $true; Reason = '名稱標示未完成／跟進中，不歸檔'; ForceReview = $false }
+    }
+    if ($Cfg.keepFutureDates) {
+        $evDate = Get-ItemEventDate $Text
+        if ($evDate -and $evDate.Date -gt $Now.Date) {
+            return @{ Keep = $true; Reason = "活動日期在未來（$($evDate.ToString('yyyy-MM-dd'))），未完成不歸檔"; ForceReview = $false }
+        }
+    }
+    return @{ Keep = $false; Reason = ''; ForceReview = $false }
 }
 
 # $Ctx＝上層資料夾名稱（只用作 context，例如上層是 THS）；關鍵詞只看 $Text 本身
@@ -371,6 +462,8 @@ function Invoke-Report {
         }
         if (-not $r.Cat) {
             $why = '名稱看不出屬於哪一類'; if ($r.Ambiguous) { $why = "同時像「$($r.Ids)」，請你揀一個" } elseif ($r.Ids) { $why = $r.Ids }
+            $progUn = Test-InProgress "$Ctx $($i.Name)" $label
+            if ($progUn.Reason) { $why = "$why；$($progUn.Reason)" }
             $act = '待用戶指派'
             if (($Now - $last).TotalDays -gt $Cfg.archiveRules.staleDays) { $act = '待用戶指派（可考慮移走）' }
             Add-Row @{ 動作 = $act; 項目 = $label; 來源 = $rel; 類別 = ''; 目標 = ''; 狀態 = '待用戶指派'; 說明 = $why; 批核 = '' }
@@ -399,14 +492,18 @@ function Invoke-Report {
         elseif ($cat.group -eq 'A' -and ($syncedN -gt 0 -or $states -contains 'partial')) { $st = '只同步了一處' }
         else { $st = '未同步' }
 
-        $keep = (Test-AnyContains "$Ctx $($i.Name)" $Cfg.keepInPlacePatterns) -or $cat.keepInPlace
-        if ($keep) { $act = '只同步'; $notes += '全年／持續更新，不歸檔' }
+        $keepFull = (Test-AnyContains "$Ctx $($i.Name)" $Cfg.keepInPlacePatterns) -or $cat.keepInPlace
+        $prog = Test-InProgress "$Ctx $($i.Name)" $label
+        if ($keepFull) { $act = '只同步'; $notes += '全年／持續更新，不歸檔' }
+        elseif ($prog.Keep) { $act = '只同步'; $notes += $prog.Reason }
         elseif ($st -eq '已同步') { $act = '歸檔' }
         else { $act = '同步歸檔' }
+        if (-not $prog.Keep -and $prog.Reason) { $notes += $prog.Reason }
         if ($st -eq '兩邊內容不同') { $act = '待人手處理' }
 
         $explicitYear = (Test-AnyContains "$Ctx $($i.Name)" $Cfg.scope.strongCurrent) -or (Test-AnyContains "$Ctx $($i.Name)" $Cfg.scope.weakCurrent)
         if ($act -like '待*' -or $how -like '*推斷*') { $conf = '低' }
+        elseif ($prog.ForceReview) { $conf = '中' }
         elseif ($how -eq '學習' -or $act -eq '無需處理') { $conf = '高' }
         elseif ($explicitYear -and -not $cat.note -and ($cat.group -ne 'A' -or $sub)) { $conf = '高' }
         else { $conf = '中' }
@@ -592,7 +689,8 @@ function Invoke-Execute {
             }
             $tg = @($bases | ForEach-Object { Join-Path $_ (Split-Path -Leaf $r.來源) })
             $act = '同步歸檔'
-            if ($r.動作 -eq '只同步' -or ($cat -and $cat.keepInPlace) -or (Test-AnyContains $r.項目 $Cfg.keepInPlacePatterns)) { $act = '只同步' }
+            $progExec = Test-InProgress $r.項目 $r.項目
+            if ($r.動作 -eq '只同步' -or ($cat -and $cat.keepInPlace) -or (Test-AnyContains $r.項目 $Cfg.keepInPlacePatterns) -or $progExec.Keep) { $act = '只同步' }
         }
         $work += [pscustomobject]@{ Row = $r; Act = $act; Targets = $tg }
     }
